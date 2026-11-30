@@ -189,7 +189,8 @@ def _wait_for(page, marker: str, timeout_s: float = 45) -> None:
 def _wait_search(page, timeout_s: float = 40) -> None:
     """Espera a que la lista de ida traiga resultados CON precios (Google a veces entrega
     una lista parcial: 1 vuelo sin precio mientras sigue cargando)."""
-    deadline = time.time() + timeout_s
+    start = time.time()
+    deadline = start + timeout_s
     while time.time() < deadline:
         try:
             text = page.inner_text("body", timeout=5000)
@@ -200,11 +201,13 @@ def _wait_search(page, timeout_s: float = 40) -> None:
         if re.search(r"resultados? devueltos?", text) and re.search(r"\d{2,3}\.\d{3}\s*CLP", text):
             page.wait_for_timeout(3500)  # deja que carguen todos los precios
             return
+        if time.time() - start > 15 and re.search(r"\b1 resultado devuelto", text):
+            raise TimeoutError("Google entregó una lista parcial (1 vuelo sin precio)")
         page.wait_for_timeout(1000)
     raise TimeoutError(f"la lista de vuelos no cargó con precios en {timeout_s:.0f}s")
 
 
-def _load_search(page, cfg: dict, opt: dict, tries: int = 3) -> None:
+def _load_search(page, cfg: dict, opt: dict, tries: int = 4) -> None:
     """Abre la búsqueda y reintenta si Google responde con error o con resultados incompletos."""
     for attempt in range(1, tries + 1):
         page.goto(search_url(cfg["route"], opt["ret_date"]), wait_until="domcontentloaded", timeout=60_000)
