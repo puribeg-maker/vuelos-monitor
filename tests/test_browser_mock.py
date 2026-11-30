@@ -161,6 +161,8 @@ def _run(monkeypatch, only=None, sky_up=True, latam_up=True):
     monkeypatch.setenv("SKY_BASE", f"http://127.0.0.1:{port}/{'sky' if sky_up else 'caido'}")
     monkeypatch.setenv("LATAM_BASE", f"http://127.0.0.1:{port}/{'latam' if latam_up else 'caido'}")
     m.GOOGLE_BLOCKED["v"] = False
+    m.LATAM_BLOCKED["v"] = False
+    m.GOOGLE_FAILS["n"] = 0
     monkeypatch.setattr(m.time, "sleep", lambda s: None)
     cfg = json.loads((Path(__file__).resolve().parents[1] / "config.json").read_text(encoding="utf-8"))
     Handler.errors_left = 1

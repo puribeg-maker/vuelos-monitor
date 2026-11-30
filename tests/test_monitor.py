@@ -337,3 +337,8 @@ def test_latam_url():
     route = {"origin": "SCL", "dest": "ZCO", "depart": "2026-12-25", "passengers": 5, "adults": 2, "children": 3}
     u = m.latam_url(route, "2026-12-31")
     assert "outbound=2026-12-25T12" in u and "inbound=2026-12-31T12" in u and "adt=2&chd=3" in u
+
+
+def test_latam_block_detection():
+    assert m.is_latam_block("Por motivos de seguridad, no pudimos permitir tu acceso al sitio.")
+    assert not m.is_latam_block("Elige un vuelo de ida 16:59 SCL")

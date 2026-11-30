@@ -167,6 +167,12 @@ class GoogleBlocked(PageError):
 
 
 GOOGLE_BLOCKED = {"v": False}
+LATAM_BLOCKED = {"v": False}
+GOOGLE_FAILS = {"n": 0}
+
+
+def is_latam_block(text: str) -> bool:
+    return "no pudimos permitir tu acceso" in text or "cannot grant you access" in text
 
 
 def is_captcha(text: str) -> bool:
@@ -222,7 +228,7 @@ def _wait_search(page, timeout_s: float = 40) -> None:
     raise TimeoutError(f"la lista de vuelos no cargó con precios en {timeout_s:.0f}s")
 
 
-def _load_search(page, cfg: dict, opt: dict, tries: int = 4) -> None:
+def _load_search(page, cfg: dict, opt: dict, tries: int = 3) -> None:
     """Abre la búsqueda y reintenta si Google responde con error o con resultados incompletos."""
     for attempt in range(1, tries + 1):
         page.goto(search_url(cfg["route"], opt["ret_date"]), wait_until="domcontentloaded", timeout=60_000)
@@ -236,6 +242,9 @@ def _load_search(page, cfg: dict, opt: dict, tries: int = 4) -> None:
         except (PageError, TimeoutError) as exc:
             print(f"    intento {attempt}/{tries}: {exc}")
             if attempt == tries:
+                GOOGLE_FAILS["n"] += 1
+                if GOOGLE_FAILS["n"] >= 2:  # Google no está respondiendo: no seguir insistiendo
+                    GOOGLE_BLOCKED["v"] = True
                 raise
             page.wait_for_timeout(6000 * attempt)
 
@@ -392,7 +401,17 @@ def scrape_latam(page, cfg: dict, f: dict, debug: bool) -> dict:
     route = cfg["route"]
     pax = route["passengers"]
     page.goto(latam_url(route, f["ret_date"]), wait_until="domcontentloaded", timeout=60_000)
-    _wait_text(page, r"Elige un vuelo de ida[\s\S]*CLP\s*\d", timeout_s=45)
+    deadline = time.time() + 45
+    while time.time() < deadline:
+        body = page.inner_text("body")
+        if is_latam_block(body):
+            LATAM_BLOCKED["v"] = True
+            raise RuntimeError("latamairlines.com bloquea la IP de este runner")
+        if re.search(r"Elige un vuelo de ida[\s\S]*CLP\s*\d", body):
+            break
+        page.wait_for_timeout(1000)
+    else:
+        raise TimeoutError("latam.com: la lista no cargó en 45s")
     page.wait_for_timeout(2500)
     text = page.inner_text("body")
     if debug:
@@ -439,7 +458,7 @@ def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
         except Exception as exc:  # noqa: BLE001
             print(f"    sky.com falló ({str(exc)[:100]}); pruebo con Google")
             _dump(page, f"{f['id']}-sky-error")
-    if f.get("out_airline") == "latam" and cfg.get("latam_direct", True):
+    if f.get("out_airline") == "latam" and cfg.get("latam_direct", True) and not LATAM_BLOCKED["v"]:
         try:
             res = scrape_latam(page, cfg, f, debug)
             if res.get("price"):
