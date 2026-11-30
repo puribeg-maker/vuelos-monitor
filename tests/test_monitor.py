@@ -316,3 +316,8 @@ def test_sky_url():
     u = m.sky_url(route, "2026-12-30")
     assert "departureDate=2026-12-25" in u and "arrivalDate=2026-12-30" in u
     assert "ADT=2" in u and "CHD=3" in u and "flightType=RT" in u
+
+
+def test_captcha_detection():
+    txt = "Nuestros sistemas han detectado tráfico inusual procedente de tu red. No soy un robot"
+    assert m.is_captcha(txt) and not m.is_captcha("9 resultados devueltos. 454.900 CLP")

@@ -162,6 +162,17 @@ class PageError(Exception):
     """Google mostró su página de error ('Vaya, se ha producido un error')."""
 
 
+class GoogleBlocked(PageError):
+    """Google pidió un captcha ('tráfico inusual'): no insistir ni intentar saltarlo."""
+
+
+GOOGLE_BLOCKED = {"v": False}
+
+
+def is_captcha(text: str) -> bool:
+    return "tráfico inusual" in text or "unusual traffic" in text or "No soy un robot" in text
+
+
 def is_error_page(text: str) -> bool:
     return "se ha producido un error" in text or "No se han devuelto resultados" in text
 
@@ -180,6 +191,8 @@ def _wait_for(page, marker: str, timeout_s: float = 45) -> None:
         if marker in text:
             page.wait_for_timeout(3500)  # deja que carguen todos los precios
             return
+        if is_captcha(text):
+            raise GoogleBlocked("Google pidió captcha (tráfico inusual)")
         if is_error_page(text):
             raise PageError("Google mostró su página de error")
         page.wait_for_timeout(1000)
@@ -196,6 +209,8 @@ def _wait_search(page, timeout_s: float = 40) -> None:
             text = page.inner_text("body", timeout=5000)
         except Exception:  # noqa: BLE001
             text = ""
+        if is_captcha(text):
+            raise GoogleBlocked("Google pidió captcha (tráfico inusual)")
         if is_error_page(text):
             raise PageError("Google mostró su página de error")
         if re.search(r"resultados? devueltos?", text) and re.search(r"\d{2,3}\.\d{3}\s*CLP", text):
@@ -215,6 +230,9 @@ def _load_search(page, cfg: dict, opt: dict, tries: int = 4) -> None:
         try:
             _wait_search(page)
             return
+        except GoogleBlocked:
+            GOOGLE_BLOCKED["v"] = True
+            raise
         except (PageError, TimeoutError) as exc:
             print(f"    intento {attempt}/{tries}: {exc}")
             if attempt == tries:
@@ -343,6 +361,8 @@ def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
         except Exception as exc:  # noqa: BLE001
             print(f"    sky.com falló ({str(exc)[:100]}); pruebo con Google")
             _dump(page, f"{f['id']}-sky-error")
+    if GOOGLE_BLOCKED["v"]:
+        return {"found": True, "price": None, "source": "google bloqueado (captcha)", "error": True}
     _load_search(page, cfg, f)
     if debug:
         _dump(page, f"{f['id']}-1-ida")
@@ -397,6 +417,8 @@ def scrape(cfg: dict, opts: list[dict], debug: bool) -> dict[str, dict]:
             try:
                 res = scrape_flight(page, cfg, f, debug)
             except Exception as exc:  # noqa: BLE001
+                if isinstance(exc, GoogleBlocked):
+                    GOOGLE_BLOCKED["v"] = True
                 print(f"  ! {f['id']}: error {exc}")
                 _dump(page, f"{f['id']}-error")
                 res = {"found": True, "price": None, "source": f"error: {str(exc)[:120]}",
