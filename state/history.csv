@@ -1,0 +1,9 @@
+timestamp,id,price_clp,source
+2026-11-29T23:10-03:00,sky-1026@12-30,,error: Google mostró su página de error
+2026-11-29T23:10-03:00,latam-1659@12-30,,error: no apareció 'ida y vuelta' en 30s
+2026-11-29T23:10-03:00,latam-2001@12-30,,error: Google mostró su página de error
+2026-11-29T23:10-03:00,latam-1750@12-30,,error: no apareció 'ida y vuelta' en 30s
+2026-11-29T23:10-03:00,sky-1026@12-31,,pagina de reserva
+2026-11-29T23:10-03:00,latam-1659@12-31,499900,lista de vueltas
+2026-11-29T23:10-03:00,latam-2001@12-31,454900,lista de vueltas
+2026-11-29T23:10-03:00,latam-1750@12-31,629900,lista de vueltas
