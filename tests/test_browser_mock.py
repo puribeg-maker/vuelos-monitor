@@ -69,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
                             "<p>Vaya, se ha producido un error.</p>")
             else:
                 rows = "".join(row(*r, f"/ret?d={date}&a={r[2]}") for r in OUT[date])
-                body = page(f"<h1>Resultados de búsqueda</h1><ul>{rows}</ul>"
+                body = page(f"<h1>Resultados de búsqueda</h1><p>9 resultados devueltos.</p><ul>{rows}</ul>"
                             f'<div style="display:none"><ul>{rows}</ul></div>')  # copia oculta
         elif u.path == "/ret":
             d, a = qs["d"][0], qs["a"][0]

@@ -186,13 +186,31 @@ def _wait_for(page, marker: str, timeout_s: float = 45) -> None:
     raise TimeoutError(f"no apareció '{marker}' en {timeout_s:.0f}s")
 
 
+def _wait_search(page, timeout_s: float = 40) -> None:
+    """Espera a que la lista de ida traiga resultados CON precios (Google a veces entrega
+    una lista parcial: 1 vuelo sin precio mientras sigue cargando)."""
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            text = page.inner_text("body", timeout=5000)
+        except Exception:  # noqa: BLE001
+            text = ""
+        if is_error_page(text):
+            raise PageError("Google mostró su página de error")
+        if re.search(r"resultados? devueltos?", text) and re.search(r"\d{2,3}\.\d{3} CLP", text):
+            page.wait_for_timeout(3500)  # deja que carguen todos los precios
+            return
+        page.wait_for_timeout(1000)
+    raise TimeoutError(f"la lista de vuelos no cargó con precios en {timeout_s:.0f}s")
+
+
 def _load_search(page, cfg: dict, opt: dict, tries: int = 3) -> None:
-    """Abre la búsqueda y reintenta si Google responde con su página de error."""
+    """Abre la búsqueda y reintenta si Google responde con error o con resultados incompletos."""
     for attempt in range(1, tries + 1):
         page.goto(search_url(cfg["route"], opt["ret_date"]), wait_until="domcontentloaded", timeout=60_000)
         _dismiss_consent(page)
         try:
-            _wait_for(page, "ida y vuelta", timeout_s=30)
+            _wait_search(page)
             return
         except (PageError, TimeoutError) as exc:
             print(f"    intento {attempt}/{tries}: {exc}")
