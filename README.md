@@ -50,6 +50,6 @@ Pon `"paused": true` en `config.json` (o deshabilita el workflow) para que deje 
 ## Limitaciones a tener en cuenta
 
 - **Lee la página pública de Google Flights con un navegador automático.** No es una API oficial: si Google cambia el diseño o bloquea las IP de GitHub, el monitor te avisa que no puede leer precios (⚠️), pero deja de servir hasta arreglarlo.
-- **El precio de Sky** a veces aparece como "no disponible" en la lista; en ese caso el script abre la página de reserva y toma el precio total más bajo. Puede ser el de una agencia (kiss&fly, Booking), no necesariamente el del sitio de Sky. Confirma el precio final antes de pagar.
+- **El precio de Sky** se lee directo en skyairline.com (tarifa Basic: 5 x (ida + vuelta), sin equipaje de cabina), porque Google no se lo muestra al runner. Si Sky falla, cae a Google. La URL usa `initial-sale.skyairline.com` (la de su venta Black); si deja de funcionar, cambia `SKY_BASE`. Sky cobra distinto por tarifa: Light/Standard/Max Flex suben el precio.
 - **Cron de GitHub**: las corridas programadas pueden atrasarse unos minutos en horas de alta carga. Los 45 minutos son exactos en el calendario, no en el reloj de pared.
 - **Minutos de Actions**: ~32 corridas/día × ~5 min (8 opciones). En un repo privado el plan gratuito da 2.000 min/mes por cuenta (compartidos con tus otros jobs). En uno público es gratis e ilimitado; aquí no hay nada sensible (los secretos van en *Secrets*).

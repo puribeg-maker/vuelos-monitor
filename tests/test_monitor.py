@@ -298,3 +298,21 @@ def test_real_runner_text_from_github_actions():
 def test_error_page_detection():
     assert m.is_error_page("No se han devuelto resultados.\nVaya, se ha producido un error.")
     assert not m.is_error_page("9 resultados devueltos.")
+
+
+def test_parse_sky_real_card_text():
+    # texto real de skyairline.com (tarjeta de ida y de vuelta)
+    ida = "SCL 10:26 SCL DIRECTO 1H 22M ZCO 11:48 ZCO Operado por Sky Airline S.A. Desde CLP 71.990 Precio total por pasajero"
+    vuelta = "TEMUCO 09:50 ZCO DIRECTO 1H 21M SANTIAGO 11:11 SCL Operado por Sky Airline S.A. Desde CLP 45.990 Precio total por pasajero"
+    assert m.parse_sky(ida) == [{"dep": "10:26", "airline": "sky", "price": 71990}]
+    assert m.parse_sky(vuelta) == [{"dep": "9:50", "airline": "sky", "price": 45990}]
+    # sin precio (agotado) -> price None; no se mezcla con la tarjeta siguiente
+    mix = ida.replace("Desde CLP 71.990 Precio total por pasajero", "Agotado") + " " + vuelta
+    assert [r["price"] for r in m.parse_sky(mix)] == [None, 45990]
+
+
+def test_sky_url():
+    route = {"origin": "SCL", "dest": "ZCO", "depart": "2026-12-25", "passengers": 5, "adults": 2, "children": 3}
+    u = m.sky_url(route, "2026-12-30")
+    assert "departureDate=2026-12-25" in u and "arrivalDate=2026-12-30" in u
+    assert "ADT=2" in u and "CHD=3" in u and "flightType=RT" in u

@@ -8,7 +8,9 @@
       "2026-12-30",
       "2026-12-31"
     ],
-    "passengers": 5
+    "passengers": 5,
+    "adults": 2,
+    "children": 3
   },
   "flights": [
     {

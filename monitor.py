@@ -252,8 +252,97 @@ def _click_flight(page, dep: str, airline: str) -> None:
     best.click(position={"x": min(400.0, box["width"] * 0.4), "y": box["height"] / 2}, timeout=8000)
 
 
+# --------------------------------------------------------------------------
+# Sky directo (skyairline.com): Google no le muestra precio de Sky al runner
+# --------------------------------------------------------------------------
+SKY_CARD = re.compile(r"(\d{1,2}:\d{2})\s+[A-Z]{3}\s+(?:DIRECTO|\d+\s*ESCALAS?)", re.I)
+SKY_PRICE = re.compile(r"CLP\s*(\d{1,3}(?:\.\d{3})+)\s*Precio total por pasajero", re.I)
+
+
+def sky_url(route: dict, ret_date: str) -> str:
+    adults = route.get("adults", 2)
+    kids = route.get("children", max(route["passengers"] - adults, 0))
+    base = os.environ.get("SKY_BASE", "https://initial-sale.skyairline.com/es/chile")
+    return (f"{base}?origin={route['origin']}&destination={route['dest']}"
+            f"&departureDate={route['depart']}&arrivalDate={ret_date}&flightType=RT"
+            f"&ADT={adults}&CHD={kids}")
+
+
+def parse_sky(text: str) -> list[dict]:
+    """Tarjetas de vuelo de skyairline.com -> [{dep, airline, price}] (precio POR PASAJERO, tarifa Basic)."""
+    flat = re.sub(r"\s+", " ", text)
+    ms = list(SKY_CARD.finditer(flat))
+    rows = []
+    for i, m in enumerate(ms):
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(flat)
+        pm = SKY_PRICE.search(flat[m.end():end])
+        rows.append({"dep": norm_time(m.group(1)), "airline": "sky",
+                     "price": to_int(pm.group(1)) if pm else None})
+    return rows
+
+
+def _wait_text(page, pattern: str, timeout_s: float = 40) -> str:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            text = page.inner_text("body", timeout=5000)
+        except Exception:  # noqa: BLE001
+            text = ""
+        if re.search(pattern, text):
+            return text
+        page.wait_for_timeout(1000)
+    raise TimeoutError(f"no apareció /{pattern}/ en {timeout_s:.0f}s")
+
+
+def scrape_sky(page, cfg: dict, f: dict, debug: bool) -> dict:
+    """Precio total de los pasajeros leyendo skyairline.com (tarifa Basic, ida + vuelta)."""
+    route = cfg["route"]
+    pax = route["passengers"]
+    page.goto(sky_url(route, f["ret_date"]), wait_until="domcontentloaded", timeout=60_000)
+    text = _wait_text(page, r"Precio total por pasajero")
+    page.wait_for_timeout(2000)
+    text = page.inner_text("body")
+    if debug:
+        _dump(page, f"{f['id']}-sky-1-ida")
+    outs = parse_sky(text)
+    idx = next((i for i, r in enumerate(outs) if r["dep"] == norm_time(f["out_time"])), None)
+    if idx is None:
+        return {"found": False, "price": None, "source": "sky.com: ida no aparece"}
+    out = outs[idx]
+    if not out["price"]:
+        return {"found": False, "price": None, "source": "sky.com: ida sin precio"}
+
+    page.get_by_role("button", name="Elegir vuelo").nth(idx).click(timeout=15_000)
+    _wait_text(page, r"BASIC", timeout_s=20)
+    page.get_by_role("button", name=re.compile(r"Seleccionar")).first.click(timeout=15_000)  # Basic = la 1a
+    try:  # ofrece equipaje de cabina: seguir sin el
+        page.get_by_text(re.compile("Acepto restricciones")).first.click(timeout=6000)
+    except Exception:  # noqa: BLE001
+        pass
+    text = _wait_text(page, r"vuelo de vuelta", timeout_s=30)
+    page.wait_for_timeout(2500)
+    text = page.inner_text("body")
+    if debug:
+        _dump(page, f"{f['id']}-sky-2-vuelta")
+    rets = parse_sky(text)
+    ret = select_return(rets, "sky", tuple(f.get("ret_window", ("07:00", "12:30"))), f.get("ret_time"))
+    if not ret or not ret["price"]:
+        return {"found": False, "price": None, "source": "sky.com: vuelta no aparece"}
+    return {"found": True, "price": pax * (out["price"] + ret["price"]), "ret_time": ret["dep"],
+            "source": "sky.com (Basic)"}
+
+
 def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
     """Devuelve {'found': bool, 'price': int|None, 'ret_time': str|None, 'source': str}."""
+    if f.get("out_airline") == "sky" and cfg.get("sky_direct", True):
+        try:
+            res = scrape_sky(page, cfg, f, debug)
+            if res.get("price"):
+                return res
+            print(f"    sky.com sin precio ({res['source']}); pruebo con Google")
+        except Exception as exc:  # noqa: BLE001
+            print(f"    sky.com falló ({str(exc)[:100]}); pruebo con Google")
+            _dump(page, f"{f['id']}-sky-error")
     _load_search(page, cfg, f)
     if debug:
         _dump(page, f"{f['id']}-1-ida")
