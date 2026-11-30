@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""Monitor de precios SCL-ZCO en Google Flights.
+
+- Lee el precio (ida y vuelta, todos los pasajeros) de cada opcion de config.json.
+- Guarda historial en state/history.csv y el estado en state/state.json.
+- Manda mail (y push opcional por ntfy) cuando el precio baja y cuando hay que comprar si o si.
+
+Uso:
+    python monitor.py              # corrida normal
+    python monitor.py --dry-run    # lee precios y muestra alertas sin enviar nada
+    python monitor.py --test-email # solo prueba el envio de mail
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import re
+import smtplib
+import ssl
+import sys
+import urllib.request
+from datetime import date, datetime, timedelta
+from email.message import EmailMessage
+from pathlib import Path
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).parent
+STATE_DIR = ROOT / "state"
+DEBUG_DIR = ROOT / "debug"
+TZ = ZoneInfo("America/Santiago")
+
+# --------------------------------------------------------------------------
+# Parser del texto de Google Flights
+# --------------------------------------------------------------------------
+TIME_PAIR = re.compile(r"(\d{1,2}):(\d{2})\s*[–\-]\s*(\d{1,2}):(\d{2})")
+PRICE = re.compile(r"(\d{1,3}(?:\.\d{3})+)\s*CLP")
+AIRLINES = {
+    "sky": re.compile(r"Sky\s*Airline", re.I),
+    "latam": re.compile(r"LATAM", re.I),
+    "jetsmart": re.compile(r"JetSMART", re.I),
+}
+MIN_PLAUSIBLE, MAX_PLAUSIBLE = 100_000, 3_000_000  # CLP por los 5 pasajeros
+
+
+def norm_time(t: str) -> str:
+    h, m = t.split(":")
+    return f"{int(h)}:{m}"
+
+
+def to_int(s: str) -> int:
+    return int(s.replace(".", ""))
+
+
+def parse_results(text: str) -> list[dict]:
+    """Devuelve [{dep, arr, airline, price}] a partir del texto visible de la pagina."""
+    flat = re.sub(r"\s+", " ", text)
+    matches = list(TIME_PAIR.finditer(flat))
+    rows = []
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(flat)
+        seg = flat[m.end():end]
+        airline = next((k for k, rx in AIRLINES.items() if rx.search(seg[:120])), None)
+        pm = PRICE.search(seg)
+        price = to_int(pm.group(1)) if pm else None
+        if price is not None and not (MIN_PLAUSIBLE <= price <= MAX_PLAUSIBLE):
+            price = None
+        rows.append({
+            "dep": norm_time(f"{m.group(1)}:{m.group(2)}"),
+            "arr": norm_time(f"{m.group(3)}:{m.group(4)}"),
+            "airline": airline,
+            "price": price,
+        })
+    return rows
+
+
+def find_row(rows: list[dict], dep: str, airline: str) -> dict | None:
+    dep = norm_time(dep)
+    for r in rows:
+        if r["dep"] == dep and r["airline"] == airline:
+            return r
+    return None
+
+
+def parse_booking_price(text: str) -> int | None:
+    """En la pagina de reserva: '365.161 CLP  Precio total mas bajo'."""
+    flat = re.sub(r"\s+", " ", text)
+    m = re.search(r"(\d{1,3}(?:\.\d{3})+)\s*CLP\s*Precio total más bajo", flat)
+    if not m:
+        return None
+    p = to_int(m.group(1))
+    return p if MIN_PLAUSIBLE <= p <= MAX_PLAUSIBLE else None
+
+
+# --------------------------------------------------------------------------
+# Scraping con Playwright
+# --------------------------------------------------------------------------
+def search_url(route: dict) -> str:
+    q = (f"Flights from {route['origin']} to {route['dest']} on {route['depart']} "
+         f"through {route['return']} {route['passengers']} passengers")
+    return f"https://www.google.com/travel/flights?q={quote(q)}&curr=CLP&hl=es"
+
+
+def _dump(page, name: str) -> None:
+    try:
+        DEBUG_DIR.mkdir(exist_ok=True)
+        (DEBUG_DIR / f"{name}.txt").write_text(page.inner_text("body"), encoding="utf-8")
+        page.screenshot(path=str(DEBUG_DIR / f"{name}.png"), full_page=False)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  (no pude guardar debug {name}: {exc})")
+
+
+def _dismiss_consent(page) -> None:
+    for name in ("Rechazar todo", "Reject all", "Aceptar todo", "Accept all"):
+        try:
+            page.get_by_role("button", name=name).first.click(timeout=2000)
+            return
+        except Exception:  # noqa: BLE001
+            continue
+
+
+def _wait_for(page, marker: str, timeout_ms: int = 45_000) -> None:
+    page.wait_for_function(
+        "(m) => document.body && document.body.innerText.includes(m)",
+        arg=marker, timeout=timeout_ms)
+    page.wait_for_timeout(3500)  # deja que carguen todos los precios
+
+
+def _click_flight(page, dep: str, airline: str) -> None:
+    """Hace click en la fila del vuelo que sale a la hora `dep` con la aerolinea dada."""
+    t = re.escape(norm_time(dep))
+    air = {"sky": "Sky", "latam": "LATAM", "jetsmart": "JetSMART"}[airline]
+    strategies = [
+        # 1) link con nombre accesible: "...Sale de <aeropuerto> ... a las 16:59 ..."
+        lambda: page.get_by_role("link", name=re.compile(
+            rf"{air}.*Sale de.*?(?<!\d){t}(?!\d)", re.I | re.S)).first,
+        # 2) cualquier link que nombre la aerolinea y la hora
+        lambda: page.get_by_role("link", name=re.compile(
+            rf"{air}.*(?<!\d){t}(?!\d)", re.I | re.S)).first,
+        # 3) la fila <li> con hora y aerolinea
+        lambda: page.locator("li").filter(has_text=re.compile(rf"(?<!\d){t}(?!\d)"))
+                    .filter(has_text=re.compile(air, re.I)).last,
+    ]
+    last_exc = None
+    for make in strategies:
+        try:
+            make().click(timeout=6000)
+            return
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+    raise RuntimeError(f"no encontre la fila {air} {dep}: {last_exc}")
+
+
+def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
+    """Devuelve {'found': bool, 'price': int|None, 'source': str}."""
+    page.goto(search_url(cfg["route"]), wait_until="domcontentloaded", timeout=60_000)
+    _dismiss_consent(page)
+    _wait_for(page, "ida y vuelta")
+    if debug:
+        _dump(page, f"{f['id']}-1-ida")
+
+    outs = parse_results(page.inner_text("body"))
+    out = find_row(outs, f["out_time"], f["out_airline"])
+    if not out:
+        return {"found": False, "price": None, "source": "ida no aparece"}
+
+    _click_flight(page, f["out_time"], f["out_airline"])
+    _wait_for(page, "Seleccionar vuelta")
+    for _ in range(3):  # los precios pueden demorar en aparecer
+        text = page.inner_text("body")
+        rets = parse_results(text)
+        ret = find_row(rets, f["ret_time"], f["ret_airline"])
+        if ret and ret["price"]:
+            break
+        page.wait_for_timeout(4000)
+    if debug:
+        _dump(page, f"{f['id']}-2-vuelta")
+    if not ret:
+        return {"found": False, "price": None, "source": "vuelta no aparece"}
+    if ret["price"]:
+        return {"found": True, "price": ret["price"], "source": "lista de vueltas"}
+
+    # Precio no disponible en la lista: abre la pagina de reserva
+    _click_flight(page, f["ret_time"], f["ret_airline"])
+    _wait_for(page, "Resumen del itinerario")
+    if debug:
+        _dump(page, f"{f['id']}-3-reserva")
+    price = parse_booking_price(page.inner_text("body"))
+    return {"found": True, "price": price, "source": "pagina de reserva"}
+
+
+def scrape(cfg: dict, debug: bool) -> dict[str, dict]:
+    from playwright.sync_api import sync_playwright  # import perezoso: los tests no lo necesitan
+
+    results: dict[str, dict] = {}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        ctx = browser.new_context(
+            locale="es-CL", timezone_id="America/Santiago",
+            viewport={"width": 1366, "height": 900},
+            user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"))
+        for f in cfg["flights"]:
+            page = ctx.new_page()
+            try:
+                res = scrape_flight(page, cfg, f, debug)
+            except Exception as exc:  # noqa: BLE001
+                print(f"  ! {f['id']}: error {exc}")
+                _dump(page, f"{f['id']}-error")
+                res = {"found": True, "price": None, "source": f"error: {str(exc)[:120]}",
+                       "error": True}
+            finally:
+                page.close()
+            print(f"  {f['id']}: {res}")
+            results[f["id"]] = res
+        browser.close()
+    return results
+
+
+# --------------------------------------------------------------------------
+# Reglas de alerta
+# --------------------------------------------------------------------------
+def clp(n: int | None) -> str:
+    if n is None:
+        return "—"
+    return ("-" if n < 0 else "") + "$" + f"{abs(n):,}".replace(",", ".")
+
+
+def evaluate(f: dict, res: dict, st: dict, al: dict, today: date) -> list[dict]:
+    """Devuelve eventos y actualiza `st` (estado de esa opcion)."""
+    events: list[dict] = []
+    price = res.get("price")
+    prev, mn = st.get("last"), st.get("min")
+    label = f["label"]
+
+    if price is None:
+        if not res.get("error") and not res.get("found", True):
+            st["missing"] = st.get("missing", 0) + 1
+            if st["missing"] == 2:
+                events.append({"kind": "buy", "id": f["id"], "reason": "gone",
+                               "msg": f"{label}: dejó de aparecer en Google Flights "
+                                      f"(¿agotado?). Compra otra opción ahora."})
+        return events
+    st["missing"] = 0
+
+    # Bajadas
+    if prev is not None and price <= prev - al["drop_min_clp"]:
+        extra = " (nuevo mínimo)" if mn is not None and price < mn else ""
+        events.append({"kind": "drop", "id": f["id"], "reason": "drop",
+                       "msg": f"{label}: bajó de {clp(prev)} a {clp(price)} "
+                              f"({clp(price - prev)}){extra}"})
+
+    # Compra si o si
+    if price <= f["target_clp"]:
+        events.append({"kind": "buy", "id": f["id"], "reason": "target",
+                       "msg": f"{label}: {clp(price)} llegó a tu precio objetivo "
+                              f"({clp(f['target_clp'])})."})
+    if mn is not None and prev is not None and price > prev \
+            and price >= mn * (1 + al["rebound_pct"] / 100):
+        events.append({"kind": "buy", "id": f["id"], "reason": "rebound",
+                       "msg": f"{label}: está subiendo ({clp(mn)} → {clp(price)}, "
+                              f"+{(price / mn - 1) * 100:.0f}% sobre el mínimo). "
+                              f"Compra antes de que siga subiendo."})
+    deadline = date.fromisoformat(al["buy_by_date"])
+    if today >= deadline:
+        events.append({"kind": "buy", "id": f["id"], "reason": "deadline",
+                       "msg": f"{label}: pasó la fecha límite ({al['buy_by_date']}). "
+                              f"Precio actual {clp(price)}."})
+
+    st["last"] = price
+    if mn is None or price < mn:
+        st["min"], st["min_at"] = price, datetime.now(TZ).isoformat(timespec="minutes")
+    return events
+
+
+def is_throttled(notified: dict, key: str, now: datetime, hours: float) -> bool:
+    t = notified.get(key)
+    return bool(t) and now - datetime.fromisoformat(t) < timedelta(hours=hours)
+
+
+# --------------------------------------------------------------------------
+# Notificaciones
+# --------------------------------------------------------------------------
+def build_email(cfg: dict, state: dict, results: dict, events: list[dict], now: datetime):
+    buys = [e for e in events if e["kind"] == "buy"]
+    drops = [e for e in events if e["kind"] == "drop"]
+    url = search_url(cfg["route"])
+    labels = {f["id"]: f["label"] for f in cfg["flights"]}
+    if buys:
+        b = buys[0]
+        subject = f"🚨 COMPRAR YA — {labels[b['id']]} ({clp(results[b['id']]['price'])})"
+    else:
+        d = drops[0]
+        subject = f"✈️ Bajó el precio — {labels[d['id']]}: {clp(results[d['id']]['price'])}"
+    lines = []
+    if buys:
+        lines += ["🚨 COMPRAR AHORA", *[f"  • {e['msg']}" for e in buys], ""]
+    if drops:
+        lines += ["📉 Bajadas de precio", *[f"  • {e['msg']}" for e in drops], ""]
+    lines.append("Estado de las 4 opciones (5 pasajeros, ida y vuelta):")
+    for f in cfg["flights"]:
+        st = state["flights"].get(f["id"], {})
+        p = results.get(f["id"], {}).get("price")
+        lines.append(f"  {f['label']:<34} ahora {clp(p):>10} | mín {clp(st.get('min')):>10} "
+                     f"| objetivo {clp(f['target_clp']):>10}")
+    lines += ["", f"Buscar/comprar: {url}",
+              "Los precios son referenciales: confirma el total en el sitio de la aerolínea o agencia.",
+              f"Revisado: {now.strftime('%d-%m-%Y %H:%M')} (Santiago)"]
+    return subject, "\n".join(lines)
+
+
+def send_email(subject: str, body: str) -> bool:
+    user, pwd = os.environ.get("SMTP_USER"), os.environ.get("SMTP_PASS")
+    to = os.environ.get("MAIL_TO") or user
+    if not (user and pwd and to):
+        print("  (sin SMTP_USER/SMTP_PASS/MAIL_TO: no envío mail)")
+        return False
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = user, to, subject
+    msg.set_content(body)
+    host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
+    port = int(os.environ.get("SMTP_PORT", "465"))
+    with smtplib.SMTP_SSL(host, port, context=ssl.create_default_context(), timeout=30) as s:
+        s.login(user, pwd)
+        s.send_message(msg)
+    print(f"  mail enviado a {to}: {subject}")
+    return True
+
+
+def send_push(title_ascii: str, body: str, urgent: bool) -> None:
+    topic = os.environ.get("NTFY_TOPIC")
+    if not topic:
+        return
+    req = urllib.request.Request(
+        f"https://ntfy.sh/{topic}", data=body.encode("utf-8"),
+        headers={"Title": title_ascii, "Priority": "urgent" if urgent else "default",
+                 "Tags": "rotating_light" if urgent else "airplane"})
+    try:
+        urllib.request.urlopen(req, timeout=15).read()
+        print("  push enviado")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  (push falló: {exc})")
+
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+def load_json(path: Path, default):
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+
+
+def append_history(now: datetime, results: dict) -> None:
+    path = STATE_DIR / "history.csv"
+    new = not path.exists()
+    with path.open("a", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(["timestamp", "id", "price_clp", "source"])
+        for fid, r in results.items():
+            w.writerow([now.isoformat(timespec="minutes"), fid, r.get("price") or "", r.get("source", "")])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--test-email", action="store_true")
+    ap.add_argument("--debug", action="store_true", help="guarda texto y capturas en debug/")
+    args = ap.parse_args()
+
+    cfg = load_json(ROOT / "config.json", None)
+    if args.test_email:
+        ok = send_email("✈️ Prueba del monitor de vuelos", "Si lees esto, el envío de mail funciona.")
+        send_push("Prueba monitor vuelos", "Si lees esto, el push funciona.", False)
+        return 0 if ok else 1
+    if cfg.get("paused"):
+        print("Monitor en pausa (config.json: paused=true). Fin.")
+        return 0
+
+    STATE_DIR.mkdir(exist_ok=True)
+    state = load_json(STATE_DIR / "state.json", {"flights": {}, "fails": 0, "notified": {}})
+    now = datetime.now(TZ)
+    al = cfg["alerts"]
+
+    print(f"[{now:%Y-%m-%d %H:%M}] revisando {len(cfg['flights'])} opciones…")
+    results = scrape(cfg, debug=args.debug or bool(os.environ.get("MONITOR_DEBUG")))
+
+    got_any = any(r.get("price") for r in results.values())
+    if not got_any:
+        state["fails"] = state.get("fails", 0) + 1
+        print(f"  sin precios (falla consecutiva #{state['fails']})")
+        if state["fails"] >= al["fail_alert_after"] and not args.dry_run and not is_throttled(
+                state["notified"], "scrape_fail", now, 24):
+            run_url = os.environ.get("RUN_URL", "")
+            send_email("⚠️ Monitor de vuelos: no logra leer precios",
+                       f"{state['fails']} revisiones seguidas sin precios. Puede que Google haya "
+                       f"cambiado la página o bloqueado al robot.\nRevisa el log y los artefactos de debug: {run_url}")
+            state["notified"]["scrape_fail"] = now.isoformat()
+        (STATE_DIR / "state.json").write_text(json.dumps(state, indent=2, ensure_ascii=False))
+        return 0  # no marca el job como fallido para no llenar de correos de GitHub
+    state["fails"] = 0
+
+    events: list[dict] = []
+    for f in cfg["flights"]:
+        st = state["flights"].setdefault(f["id"], {})
+        events += evaluate(f, results[f["id"]], st, al, now.date())
+
+    # Anti-spam de alertas de compra
+    send_events = []
+    for e in events:
+        if e["kind"] == "buy":
+            key = f"{e['id']}:{e['reason']}"
+            if is_throttled(state["notified"], key, now, al["renotify_hours"]):
+                continue
+            state["notified"][key] = now.isoformat()
+        send_events.append(e)
+
+    if send_events:
+        subject, body = build_email(cfg, state, results, send_events, now)
+        print("\n" + subject + "\n" + body + "\n")
+        if not args.dry_run:
+            send_email(subject, body)
+            send_push(re.sub(r"[^\x20-\x7E]", "", subject).strip(), body,
+                      urgent=any(e["kind"] == "buy" for e in send_events))
+    else:
+        print("  sin cambios relevantes.")
+
+    if not args.dry_run:
+        append_history(now, results)
+        (STATE_DIR / "state.json").write_text(json.dumps(state, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

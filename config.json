@@ -1,0 +1,47 @@
+{
+  "paused": false,
+  "route": {
+    "origin": "SCL",
+    "dest": "ZCO",
+    "depart": "2026-12-25",
+    "return": "2026-12-31",
+    "passengers": 5
+  },
+  "flights": [
+    {
+      "id": "sky-1026",
+      "label": "Sky 10:26 → vuelta 9:50",
+      "out_time": "10:26", "out_airline": "sky",
+      "ret_time": "9:50", "ret_airline": "sky",
+      "target_clp": 380000
+    },
+    {
+      "id": "latam-1659",
+      "label": "LATAM 16:59 → vuelta 10:06",
+      "out_time": "16:59", "out_airline": "latam",
+      "ret_time": "10:06", "ret_airline": "latam",
+      "target_clp": 450000
+    },
+    {
+      "id": "latam-2001",
+      "label": "LATAM 20:01 → vuelta 10:06",
+      "out_time": "20:01", "out_airline": "latam",
+      "ret_time": "10:06", "ret_airline": "latam",
+      "target_clp": 450000
+    },
+    {
+      "id": "latam-1750",
+      "label": "LATAM 17:50 → vuelta 10:06",
+      "out_time": "17:50", "out_airline": "latam",
+      "ret_time": "10:06", "ret_airline": "latam",
+      "target_clp": 500000
+    }
+  ],
+  "alerts": {
+    "drop_min_clp": 5000,
+    "rebound_pct": 8,
+    "buy_by_date": "2026-12-10",
+    "renotify_hours": 6,
+    "fail_alert_after": 4
+  }
+}
