@@ -1,0 +1,227 @@
+import sys
+from datetime import date, datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import monitor as m  # noqa: E402
+
+# Textos reales capturados de Google Flights (29-nov-2026, 5 pasajeros)
+OUTBOUND = """Resultados de búsqueda
+9 resultados devueltos.
+Mejores opciones
+Los más bajos
+desde 459.165 CLP
+Ordenados por vuelos destacados
+20:01
+–
+21:24
+LATAMOperado por Latam Airlines Group
+1 h 23 min
+SCL–ZCO
+Directo
+356 kg CO2e
+Promedio emisiones
+459.165 CLP
+ida y vuelta
+16:59
+–
+18:22
+LATAMOperado por Latam Airlines Group
+1 h 23 min
+SCL–ZCO
+Directo
+459.720 CLP
+ida y vuelta
+10:26
+–
+11:48
+Sky Airline
+1 h 22 min
+SCL–ZCO
+Directo
+267 kg CO2e
+-26 % de emisiones
+554.643 CLP
+ida y vuelta
+Información sobre precios
+Otros vuelos de ida
+17:50
+–
+19:13
+LATAMOperado por Latam Airlines Group
+1 h 23 min
+SCL–ZCO
+Directo
+629.900 CLP
+ida y vuelta
+"""
+
+RETURNS = """Seleccionar vuelta a Santiago
+10:06
+–
+11:28
+LATAMOperado por Latam Airlines Group
+1 h 22 min
+ZCO–SCL
+Directo
+459.720 CLP
+ida y vuelta
+Otros vuelos de vuelta
+8:08
+–
+9:31
+LATAMOperado por Latam Airlines Group
+459.720 CLP
+ida y vuelta
+18:42
+–
+20:04
+LATAMOperado por Latam Airlines Group
+637.050 CLP
+ida y vuelta
+"""
+
+SKY_NO_PRICE = """Seleccionar vuelta a Santiago
+9:50
+–
+11:11
+Sky Airline
+1 h 21 min
+ZCO–SCL
+Directo
+279 kg CO2e
+-26 % de emisiones
+Precio no disponible
+"""
+
+BOOKING = """Resumen del itinerario
+Santiago
+Temuco
+Ida y vueltaTurista
+5 pasajeros
+365.161 CLP
+Precio total más bajo
+Vuelos seleccionados
+"""
+
+AL = {"drop_min_clp": 5000, "rebound_pct": 8, "buy_by_date": "2026-12-10",
+      "renotify_hours": 6, "fail_alert_after": 4}
+F = {"id": "x", "label": "Sky", "target_clp": 380000}
+TODAY = date(2026, 11, 29)
+
+
+def test_parse_outbound():
+    rows = m.parse_results(OUTBOUND)
+    assert [(r["dep"], r["airline"], r["price"]) for r in rows] == [
+        ("20:01", "latam", 459165), ("16:59", "latam", 459720),
+        ("10:26", "sky", 554643), ("17:50", "latam", 629900)]
+    assert m.find_row(rows, "10:26", "sky")["price"] == 554643
+
+
+def test_parse_returns_and_unnormalized_time():
+    rows = m.parse_results(RETURNS)
+    assert m.find_row(rows, "10:06", "latam")["price"] == 459720
+    assert m.find_row(rows, "08:08", "latam")["price"] == 459720  # "08:08" == "8:08"
+
+
+def test_parse_flat_text_single_line():
+    flat = "20:01 – 21:24 LATAM 1 h 23 min 459.165 CLP ida y vuelta 10:26 – 11:48 Sky Airline 554.643 CLP ida y vuelta"
+    rows = m.parse_results(flat)
+    assert [r["price"] for r in rows] == [459165, 554643]
+
+
+def test_sky_price_unavailable_and_booking_page():
+    rows = m.parse_results(SKY_NO_PRICE)
+    assert rows[0]["airline"] == "sky" and rows[0]["price"] is None
+    assert m.parse_booking_price(BOOKING) == 365161
+
+
+def test_implausible_price_is_dropped():
+    assert m.parse_results("10:00 – 11:00 LATAM 1.500 CLP ida y vuelta")[0]["price"] is None
+
+
+def ev(price, st, **kw):
+    f = {**F, **kw}
+    return m.evaluate(f, {"found": True, "price": price}, st, AL, TODAY)
+
+
+def test_first_reading_no_alert_unless_target():
+    st = {}
+    assert ev(554643, st) == []
+    assert st["last"] == 554643 and st["min"] == 554643
+
+
+def test_drop_alert_and_new_min():
+    st = {"last": 554643, "min": 365161}
+    events = ev(500000, st)
+    assert [e["reason"] for e in events] == ["drop"]
+    assert "nuevo mínimo" not in events[0]["msg"]
+    st = {"last": 400000, "min": 400000}
+    assert "nuevo mínimo" in ev(390000, st)[0]["msg"]
+
+
+def test_small_drop_ignored():
+    assert ev(397000, {"last": 400000, "min": 400000}) == []
+
+
+def test_target_triggers_buy():
+    events = ev(379000, {"last": 400000, "min": 400000})
+    assert {e["reason"] for e in events} == {"drop", "target"}
+
+
+def test_rebound_triggers_buy_only_when_rising():
+    st = {"last": 370000, "min": 365000}
+    assert [e["reason"] for e in ev(400000, st)] == ["rebound"]
+    st = {"last": 400000, "min": 365000}  # sigue alto pero no sube
+    assert ev(400000, st) == []
+
+
+def test_deadline_triggers_buy():
+    st = {"last": 500000, "min": 500000}
+    out = m.evaluate(F, {"found": True, "price": 500000}, st, AL, date(2026, 12, 10))
+    assert [e["reason"] for e in out] == ["deadline"]
+
+
+def test_gone_after_two_misses():
+    st = {"last": 500000, "min": 500000}
+    gone = {"found": False, "price": None}
+    assert m.evaluate(F, gone, st, AL, TODAY) == []
+    assert [e["reason"] for e in m.evaluate(F, gone, st, AL, TODAY)] == ["gone"]
+
+
+def test_scrape_error_does_not_count_as_gone():
+    st = {"last": 500000, "min": 500000}
+    err = {"found": True, "price": None, "error": True}
+    for _ in range(3):
+        assert m.evaluate(F, err, st, AL, TODAY) == []
+    assert st.get("missing", 0) == 0
+
+
+def test_throttle():
+    now = datetime(2026, 11, 29, 12, 0, tzinfo=m.TZ)
+    notified = {"k": datetime(2026, 11, 29, 8, 0, tzinfo=m.TZ).isoformat()}
+    assert m.is_throttled(notified, "k", now, 6)
+    assert not m.is_throttled(notified, "k", now, 3)
+    assert not m.is_throttled(notified, "otro", now, 6)
+
+
+def test_clp_format():
+    assert m.clp(459720) == "$459.720" and m.clp(None) == "—"
+
+
+def test_email_subject_buy_vs_drop():
+    cfg = {"route": {"origin": "SCL", "dest": "ZCO", "depart": "2026-12-25",
+                     "return": "2026-12-31", "passengers": 5},
+           "flights": [{"id": "x", "label": "Sky", "target_clp": 380000}]}
+    state = {"flights": {"x": {"min": 365161}}}
+    res = {"x": {"price": 370000}}
+    now = datetime(2026, 11, 29, 12, 0, tzinfo=m.TZ)
+    s1, _ = m.build_email(cfg, state, res, [{"kind": "buy", "id": "x", "reason": "target", "msg": "Sky: x"}], now)
+    s2, _ = m.build_email(cfg, state, res, [{"kind": "drop", "id": "x", "reason": "drop", "msg": "Sky: x"}], now)
+    assert s1.startswith("🚨 COMPRAR YA") and s2.startswith("✈️ Bajó")
+
+
+def test_search_url():
+    u = m.search_url({"origin": "SCL", "dest": "ZCO", "depart": "2026-12-25",
+                      "return": "2026-12-31", "passengers": 5})
+    assert "SCL%20to%20ZCO" in u and "5%20passengers" in u and "curr=CLP" in u

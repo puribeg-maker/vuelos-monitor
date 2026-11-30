@@ -1,0 +1,83 @@
+name: Monitor vuelos SCL-ZCO
+
+on:
+  schedule:
+    # GitHub no admite "cada 45 min" exacto con un solo cron. Estas 4 líneas
+    # se intercalan y dan una corrida exacta cada 45 minutos (hora UTC):
+    # :00, :45, :30, :15 en ciclos de 3 horas.
+    - cron: "0 */3 * * *"
+    - cron: "45 */3 * * *"
+    - cron: "30 1-23/3 * * *"
+    - cron: "15 2-23/3 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run = normal, dry-run = sin enviar nada, test-email = solo prueba el mail, debug = guarda capturas"
+        type: choice
+        default: debug
+        options: [run, dry-run, test-email, debug]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: monitor-vuelos
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Cache de navegadores
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ hashFiles('requirements.txt') }}
+
+      - run: playwright install --with-deps chromium
+
+      - name: Revisar precios
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          case "${{ inputs.mode }}" in
+            dry-run)    python monitor.py --dry-run --debug ;;
+            test-email) python monitor.py --test-email ;;
+            debug)      python monitor.py --debug ;;
+            *)          python monitor.py ;;
+          esac
+
+      - name: Guardar capturas de debug
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug
+          path: debug/
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Guardar historial y estado
+        if: always()
+        run: |
+          git config user.name "flight-bot"
+          git config user.email "flight-bot@users.noreply.github.com"
+          git add state/
+          if ! git diff --cached --quiet; then
+            git commit -m "state: $(date -u +%FT%TZ) [skip ci]"
+            git pull --rebase --autostash
+            git push
+          fi
