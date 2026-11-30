@@ -24,7 +24,7 @@ LATAM = "LATAMOperado por Latam Airlines Group"
 
 
 def row(dep, arr, airline, price, href):
-    price_html = f"{price} CLP<br>ida y vuelta" if price else "Precio no disponible"
+    price_html = f"{price}\u00a0CLP<br>ida y vuelta" if price else "Precio no disponible"
     name = "Sky Airline" if airline == "sky" else LATAM
     return (f'<li class="pIav2d" style="cursor:pointer;list-style:none;padding:12px;border-bottom:1px solid #ccc" '
             f'onclick="location.href=\'{href}\'"><div>{dep}<br>–<br>{arr}</div><div>{name}</div>'

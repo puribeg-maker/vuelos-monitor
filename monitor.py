@@ -197,7 +197,7 @@ def _wait_search(page, timeout_s: float = 40) -> None:
             text = ""
         if is_error_page(text):
             raise PageError("Google mostró su página de error")
-        if re.search(r"resultados? devueltos?", text) and re.search(r"\d{2,3}\.\d{3} CLP", text):
+        if re.search(r"resultados? devueltos?", text) and re.search(r"\d{2,3}\.\d{3}\s*CLP", text):
             page.wait_for_timeout(3500)  # deja que carguen todos los precios
             return
         page.wait_for_timeout(1000)
