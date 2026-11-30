@@ -20,6 +20,7 @@ import re
 import smtplib
 import ssl
 import sys
+import time
 import urllib.request
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
@@ -84,6 +85,41 @@ def find_row(rows: list[dict], dep: str, airline: str) -> dict | None:
     return None
 
 
+def _minutes(t: str) -> int:
+    h, m = t.split(":")
+    return int(h) * 60 + int(m)
+
+
+def select_return(rows: list[dict], airline: str, window=("07:00", "12:30"),
+                  exact: str | None = None) -> dict | None:
+    """Elige la vuelta: la hora exacta si se pidió; si no, la más barata dentro de la ventana."""
+    if exact:
+        return find_row(rows, exact, airline)
+    lo, hi = _minutes(window[0]), _minutes(window[1])
+    cands = [r for r in rows if r["airline"] == airline and lo <= _minutes(r["dep"]) <= hi]
+    if not cands:
+        return None
+    priced = [r for r in cands if r["price"]]
+    if priced:
+        return min(priced, key=lambda r: (r["price"], abs(_minutes(r["dep"]) - 600)))
+    return min(cands, key=lambda r: _minutes(r["dep"]))  # sin precio: la más temprana
+
+
+def expand_options(cfg: dict) -> list[dict]:
+    """Una opción por (vuelo de ida × fecha de vuelta)."""
+    route = cfg["route"]
+    dates = route.get("return_dates") or [route["return"]]
+    opts = []
+    for d in dates:
+        for f in cfg["flights"]:
+            t = f["target_clp"]
+            target = t.get(d, 0) if isinstance(t, dict) else t
+            opts.append({**f, "id": f"{f['id']}@{d[5:]}", "base_id": f["id"], "ret_date": d,
+                         "label": f"{f['label']} · vuelta {int(d[8:10])}-dic",
+                         "target_clp": target})
+    return opts
+
+
 def parse_booking_price(text: str) -> int | None:
     """En la pagina de reserva: '365.161 CLP  Precio total mas bajo'."""
     flat = re.sub(r"\s+", " ", text)
@@ -97,10 +133,11 @@ def parse_booking_price(text: str) -> int | None:
 # --------------------------------------------------------------------------
 # Scraping con Playwright
 # --------------------------------------------------------------------------
-def search_url(route: dict) -> str:
+def search_url(route: dict, ret_date: str | None = None) -> str:
     q = (f"Flights from {route['origin']} to {route['dest']} on {route['depart']} "
-         f"through {route['return']} {route['passengers']} passengers")
-    return f"https://www.google.com/travel/flights?q={quote(q)}&curr=CLP&hl=es"
+         f"through {ret_date or route['return']} {route['passengers']} passengers")
+    base = os.environ.get("GF_BASE", "https://www.google.com/travel/flights")
+    return f"{base}?q={quote(q)}&curr=CLP&hl=es&gl=CL"
 
 
 def _dump(page, name: str) -> None:
@@ -121,43 +158,82 @@ def _dismiss_consent(page) -> None:
             continue
 
 
-def _wait_for(page, marker: str, timeout_ms: int = 45_000) -> None:
-    page.wait_for_function(
-        "(m) => document.body && document.body.innerText.includes(m)",
-        arg=marker, timeout=timeout_ms)
-    page.wait_for_timeout(3500)  # deja que carguen todos los precios
+class PageError(Exception):
+    """Google mostró su página de error ('Vaya, se ha producido un error')."""
+
+
+def is_error_page(text: str) -> bool:
+    return "se ha producido un error" in text or "No se han devuelto resultados" in text
+
+
+def _wait_for(page, marker: str, timeout_s: float = 45) -> None:
+    """Espera a que aparezca `marker` en el texto de la página.
+
+    No usa wait_for_function: Google exige Trusted Types y bloquea el JS como texto.
+    """
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            text = page.inner_text("body", timeout=5000)
+        except Exception:  # noqa: BLE001
+            text = ""
+        if marker in text:
+            page.wait_for_timeout(3500)  # deja que carguen todos los precios
+            return
+        if is_error_page(text):
+            raise PageError("Google mostró su página de error")
+        page.wait_for_timeout(1000)
+    raise TimeoutError(f"no apareció '{marker}' en {timeout_s:.0f}s")
+
+
+def _load_search(page, cfg: dict, opt: dict, tries: int = 3) -> None:
+    """Abre la búsqueda y reintenta si Google responde con su página de error."""
+    for attempt in range(1, tries + 1):
+        page.goto(search_url(cfg["route"], opt["ret_date"]), wait_until="domcontentloaded", timeout=60_000)
+        _dismiss_consent(page)
+        try:
+            _wait_for(page, "ida y vuelta", timeout_s=30)
+            return
+        except (PageError, TimeoutError) as exc:
+            print(f"    intento {attempt}/{tries}: {exc}")
+            if attempt == tries:
+                raise
+            page.wait_for_timeout(6000 * attempt)
 
 
 def _click_flight(page, dep: str, airline: str) -> None:
-    """Hace click en la fila del vuelo que sale a la hora `dep` con la aerolinea dada."""
-    t = re.escape(norm_time(dep))
+    """Click en la fila VISIBLE del vuelo que sale a `dep` con la aerolínea dada.
+
+    Google deja una copia oculta de cada lista en el DOM, por eso se filtra por :visible
+    y se elige la fila más chica que realmente empiece con esa hora.
+    """
+    dep = norm_time(dep)
     air = {"sky": "Sky", "latam": "LATAM", "jetsmart": "JetSMART"}[airline]
-    strategies = [
-        # 1) link con nombre accesible: "...Sale de <aeropuerto> ... a las 16:59 ..."
-        lambda: page.get_by_role("link", name=re.compile(
-            rf"{air}.*Sale de.*?(?<!\d){t}(?!\d)", re.I | re.S)).first,
-        # 2) cualquier link que nombre la aerolinea y la hora
-        lambda: page.get_by_role("link", name=re.compile(
-            rf"{air}.*(?<!\d){t}(?!\d)", re.I | re.S)).first,
-        # 3) la fila <li> con hora y aerolinea
-        lambda: page.locator("li").filter(has_text=re.compile(rf"(?<!\d){t}(?!\d)"))
-                    .filter(has_text=re.compile(air, re.I)).last,
-    ]
-    last_exc = None
-    for make in strategies:
+    rows = (page.locator("li:visible")
+            .filter(has_text=re.compile(rf"(?<!\d){re.escape(dep)}(?!\d)"))
+            .filter(has_text=re.compile(air, re.I)))
+    best, best_len = None, 10 ** 9
+    for i in range(rows.count()):
+        row = rows.nth(i)
         try:
-            make().click(timeout=6000)
-            return
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
-    raise RuntimeError(f"no encontre la fila {air} {dep}: {last_exc}")
+            text = row.inner_text(timeout=2000)
+        except Exception:  # noqa: BLE001
+            continue
+        parsed = parse_results(text)
+        if not parsed or parsed[0]["dep"] != dep or parsed[0]["airline"] != airline:
+            continue
+        if len(text) < best_len:
+            best, best_len = row, len(text)
+    if best is None:
+        raise RuntimeError(f"no encontré la fila visible {air} {dep}")
+    best.scroll_into_view_if_needed(timeout=5000)
+    box = best.bounding_box() or {"width": 800, "height": 60}
+    best.click(position={"x": min(400.0, box["width"] * 0.4), "y": box["height"] / 2}, timeout=8000)
 
 
 def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
-    """Devuelve {'found': bool, 'price': int|None, 'source': str}."""
-    page.goto(search_url(cfg["route"]), wait_until="domcontentloaded", timeout=60_000)
-    _dismiss_consent(page)
-    _wait_for(page, "ida y vuelta")
+    """Devuelve {'found': bool, 'price': int|None, 'ret_time': str|None, 'source': str}."""
+    _load_search(page, cfg, f)
     if debug:
         _dump(page, f"{f['id']}-1-ida")
 
@@ -168,10 +244,11 @@ def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
 
     _click_flight(page, f["out_time"], f["out_airline"])
     _wait_for(page, "Seleccionar vuelta")
+    ret = None
     for _ in range(3):  # los precios pueden demorar en aparecer
-        text = page.inner_text("body")
-        rets = parse_results(text)
-        ret = find_row(rets, f["ret_time"], f["ret_airline"])
+        rets = parse_results(page.inner_text("body"))
+        ret = select_return(rets, f["ret_airline"], tuple(f.get("ret_window", ("07:00", "12:30"))),
+                            f.get("ret_time"))
         if ret and ret["price"]:
             break
         page.wait_for_timeout(4000)
@@ -180,29 +257,32 @@ def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
     if not ret:
         return {"found": False, "price": None, "source": "vuelta no aparece"}
     if ret["price"]:
-        return {"found": True, "price": ret["price"], "source": "lista de vueltas"}
+        return {"found": True, "price": ret["price"], "ret_time": ret["dep"],
+                "source": "lista de vueltas"}
 
     # Precio no disponible en la lista: abre la pagina de reserva
-    _click_flight(page, f["ret_time"], f["ret_airline"])
+    _click_flight(page, ret["dep"], f["ret_airline"])
     _wait_for(page, "Resumen del itinerario")
     if debug:
         _dump(page, f"{f['id']}-3-reserva")
     price = parse_booking_price(page.inner_text("body"))
-    return {"found": True, "price": price, "source": "pagina de reserva"}
+    return {"found": True, "price": price, "ret_time": ret["dep"], "source": "pagina de reserva"}
 
 
-def scrape(cfg: dict, debug: bool) -> dict[str, dict]:
+def scrape(cfg: dict, opts: list[dict], debug: bool) -> dict[str, dict]:
     from playwright.sync_api import sync_playwright  # import perezoso: los tests no lo necesitan
 
     results: dict[str, dict] = {}
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
+        exe = os.environ.get("CHROME_PATH")
+        browser = pw.chromium.launch(
+            headless=True, **({"executable_path": exe, "args": ["--no-sandbox"]} if exe else {}))
         ctx = browser.new_context(
             locale="es-CL", timezone_id="America/Santiago",
             viewport={"width": 1366, "height": 900},
             user_agent=("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                         "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"))
-        for f in cfg["flights"]:
+        for f in opts:
             page = ctx.new_page()
             try:
                 res = scrape_flight(page, cfg, f, debug)
@@ -215,6 +295,7 @@ def scrape(cfg: dict, debug: bool) -> dict[str, dict]:
                 page.close()
             print(f"  {f['id']}: {res}")
             results[f["id"]] = res
+            time.sleep(4)  # no apurar a Google
         browser.close()
     return results
 
@@ -283,11 +364,11 @@ def is_throttled(notified: dict, key: str, now: datetime, hours: float) -> bool:
 # --------------------------------------------------------------------------
 # Notificaciones
 # --------------------------------------------------------------------------
-def build_email(cfg: dict, state: dict, results: dict, events: list[dict], now: datetime):
+def build_email(opts: list[dict], route: dict, state: dict, results: dict,
+                events: list[dict], now: datetime):
     buys = [e for e in events if e["kind"] == "buy"]
     drops = [e for e in events if e["kind"] == "drop"]
-    url = search_url(cfg["route"])
-    labels = {f["id"]: f["label"] for f in cfg["flights"]}
+    labels = {o["id"]: o["label"] for o in opts}
     if buys:
         b = buys[0]
         subject = f"🚨 COMPRAR YA — {labels[b['id']]} ({clp(results[b['id']]['price'])})"
@@ -299,14 +380,18 @@ def build_email(cfg: dict, state: dict, results: dict, events: list[dict], now: 
         lines += ["🚨 COMPRAR AHORA", *[f"  • {e['msg']}" for e in buys], ""]
     if drops:
         lines += ["📉 Bajadas de precio", *[f"  • {e['msg']}" for e in drops], ""]
-    lines.append("Estado de las 4 opciones (5 pasajeros, ida y vuelta):")
-    for f in cfg["flights"]:
-        st = state["flights"].get(f["id"], {})
-        p = results.get(f["id"], {}).get("price")
-        lines.append(f"  {f['label']:<34} ahora {clp(p):>10} | mín {clp(st.get('min')):>10} "
-                     f"| objetivo {clp(f['target_clp']):>10}")
-    lines += ["", f"Buscar/comprar: {url}",
-              "Los precios son referenciales: confirma el total en el sitio de la aerolínea o agencia.",
+    lines.append(f"Estado de las {len(opts)} opciones ({route['passengers']} pasajeros, ida y vuelta):")
+    for o in opts:
+        st = state["flights"].get(o["id"], {})
+        r = results.get(o["id"], {})
+        ret = f" vuelta {r['ret_time']}" if r.get("ret_time") else ""
+        lines.append(f"  {o['label']:<34} ahora {clp(r.get('price')):>10} | mín {clp(st.get('min')):>10} "
+                     f"| objetivo {clp(o['target_clp']):>10} |{ret}")
+    dates = route.get("return_dates") or [route["return"]]
+    lines.append("")
+    for d in dates:
+        lines.append(f"Buscar/comprar (vuelta {int(d[8:10])}-dic): {search_url(route, d)}")
+    lines += ["Los precios son referenciales: confirma el total en el sitio de la aerolínea o agencia.",
               f"Revisado: {now.strftime('%d-%m-%Y %H:%M')} (Santiago)"]
     return subject, "\n".join(lines)
 
@@ -383,8 +468,9 @@ def main() -> int:
     now = datetime.now(TZ)
     al = cfg["alerts"]
 
-    print(f"[{now:%Y-%m-%d %H:%M}] revisando {len(cfg['flights'])} opciones…")
-    results = scrape(cfg, debug=args.debug or bool(os.environ.get("MONITOR_DEBUG")))
+    opts = expand_options(cfg)
+    print(f"[{now:%Y-%m-%d %H:%M}] revisando {len(opts)} opciones…")
+    results = scrape(cfg, opts, debug=args.debug or bool(os.environ.get("MONITOR_DEBUG")))
 
     got_any = any(r.get("price") for r in results.values())
     if not got_any:
@@ -402,7 +488,7 @@ def main() -> int:
     state["fails"] = 0
 
     events: list[dict] = []
-    for f in cfg["flights"]:
+    for f in opts:
         st = state["flights"].setdefault(f["id"], {})
         events += evaluate(f, results[f["id"]], st, al, now.date())
 
@@ -417,7 +503,7 @@ def main() -> int:
         send_events.append(e)
 
     if send_events:
-        subject, body = build_email(cfg, state, results, send_events, now)
+        subject, body = build_email(opts, cfg["route"], state, results, send_events, now)
         print("\n" + subject + "\n" + body + "\n")
         if not args.dry_run:
             send_email(subject, body)

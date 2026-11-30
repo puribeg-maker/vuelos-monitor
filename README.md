@@ -1,7 +1,12 @@
-# Monitor de vuelos SCL → Temuco (25–31 dic, 5 pasajeros)
+# Monitor de vuelos SCL → Temuco (ida 25 dic, vuelta 30 o 31 dic, 5 pasajeros)
 
-Revisa en Google Flights cada 45 minutos el precio ida y vuelta de 4 opciones
-(Sky 10:26/9:50, LATAM 16:59, 20:01 y 17:50 con vuelta 10:06) y te avisa por mail.
+Revisa en Google Flights cada 45 minutos el precio ida y vuelta de 4 vuelos de ida
+(Sky 10:26 y LATAM 16:59, 20:01 y 17:50) combinados con **dos fechas de vuelta: 30 y 31 de diciembre**
+(8 opciones en total) y te avisa por mail.
+
+**Qué vuelo de vuelta elige:** para cada fecha toma el más barato de la misma aerolínea que salga entre las
+07:00 y las 12:30 (ventana `ret_window` en `config.json`); a igual precio, el más cercano a las 10:00.
+Los horarios cambian según el día (ej. Sky vuelve a las 10:13 el 30 y a las 9:50 el 31), por eso no se fija una hora.
 
 ## Qué te avisa
 
@@ -37,14 +42,14 @@ Pon `"paused": true` en `config.json` (o deshabilita el workflow) para que deje 
 ## Archivos
 
 - `monitor.py`: lectura de precios, reglas y avisos
-- `config.json`: opciones a vigilar, precios objetivo y reglas
+- `config.json`: vuelos a vigilar, fechas de vuelta (`return_dates`), `ret_window` y precios objetivo (`target_clp`, uno por fecha de vuelta) y reglas
 - `state/history.csv`: historial de precios de cada lectura (sirve para ver la curva)
 - `state/state.json`: último precio, mínimo y últimos avisos
-- `tests/`: `pip install pytest && pytest` (17 tests, con textos reales de Google Flights)
+- `tests/`: `pip install pytest && pytest` (26 tests, con textos reales de Google Flights). `tests/test_browser_mock.py` prueba el scraper con Chrome contra una página simulada: `CHROME_PATH=/usr/bin/google-chrome pytest tests/test_browser_mock.py`
 
 ## Limitaciones a tener en cuenta
 
 - **Lee la página pública de Google Flights con un navegador automático.** No es una API oficial: si Google cambia el diseño o bloquea las IP de GitHub, el monitor te avisa que no puede leer precios (⚠️), pero deja de servir hasta arreglarlo.
 - **El precio de Sky** a veces aparece como "no disponible" en la lista; en ese caso el script abre la página de reserva y toma el precio total más bajo. Puede ser el de una agencia (kiss&fly, Booking), no necesariamente el del sitio de Sky. Confirma el precio final antes de pagar.
 - **Cron de GitHub**: las corridas programadas pueden atrasarse unos minutos en horas de alta carga. Los 45 minutos son exactos en el calendario, no en el reloj de pared.
-- **Minutos de Actions**: ~32 corridas/día × ~2–3 min. En un repo privado el plan gratuito da 2.000 min/mes por cuenta (compartidos con tus otros jobs). En uno público es gratis e ilimitado; aquí no hay nada sensible (los secretos van en *Secrets*).
+- **Minutos de Actions**: ~32 corridas/día × ~5 min (8 opciones). En un repo privado el plan gratuito da 2.000 min/mes por cuenta (compartidos con tus otros jobs). En uno público es gratis e ilimitado; aquí no hay nada sensible (los secretos van en *Secrets*).

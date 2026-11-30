@@ -209,19 +209,92 @@ def test_clp_format():
     assert m.clp(459720) == "$459.720" and m.clp(None) == "—"
 
 
+ROUTE = {"origin": "SCL", "dest": "ZCO", "depart": "2026-12-25",
+         "return_dates": ["2026-12-30", "2026-12-31"], "passengers": 5}
+
+
 def test_email_subject_buy_vs_drop():
-    cfg = {"route": {"origin": "SCL", "dest": "ZCO", "depart": "2026-12-25",
-                     "return": "2026-12-31", "passengers": 5},
-           "flights": [{"id": "x", "label": "Sky", "target_clp": 380000}]}
+    opts = [{"id": "x", "label": "Sky", "target_clp": 380000}]
     state = {"flights": {"x": {"min": 365161}}}
-    res = {"x": {"price": 370000}}
+    res = {"x": {"price": 370000, "ret_time": "10:13"}}
     now = datetime(2026, 11, 29, 12, 0, tzinfo=m.TZ)
-    s1, _ = m.build_email(cfg, state, res, [{"kind": "buy", "id": "x", "reason": "target", "msg": "Sky: x"}], now)
-    s2, _ = m.build_email(cfg, state, res, [{"kind": "drop", "id": "x", "reason": "drop", "msg": "Sky: x"}], now)
+    s1, b1 = m.build_email(opts, ROUTE, state, res, [{"kind": "buy", "id": "x", "reason": "target", "msg": "Sky: x"}], now)
+    s2, _ = m.build_email(opts, ROUTE, state, res, [{"kind": "drop", "id": "x", "reason": "drop", "msg": "Sky: x"}], now)
     assert s1.startswith("🚨 COMPRAR YA") and s2.startswith("✈️ Bajó")
+    assert "vuelta 10:13" in b1 and "vuelta 30-dic" in b1 and "vuelta 31-dic" in b1
 
 
-def test_search_url():
-    u = m.search_url({"origin": "SCL", "dest": "ZCO", "depart": "2026-12-25",
-                      "return": "2026-12-31", "passengers": 5})
-    assert "SCL%20to%20ZCO" in u and "5%20passengers" in u and "curr=CLP" in u
+def test_search_url_uses_return_date():
+    u30 = m.search_url(ROUTE, "2026-12-30")
+    u31 = m.search_url(ROUTE, "2026-12-31")
+    assert "through%202026-12-30" in u30 and "through%202026-12-31" in u31
+    assert "5%20passengers" in u30 and "curr=CLP" in u30 and "gl=CL" in u30
+
+
+def test_expand_options_two_dates():
+    cfg = {"route": ROUTE, "flights": [
+        {"id": "sky-1026", "label": "Sky 10:26",
+         "target_clp": {"2026-12-31": 380000, "2026-12-30": 480000}}]}
+    o30, o31 = m.expand_options(cfg)
+    assert o30["id"] == "sky-1026@12-30" and o30["target_clp"] == 480000
+    assert o31["id"] == "sky-1026@12-31" and o31["target_clp"] == 380000
+    assert o31["label"] == "Sky 10:26 · vuelta 31-dic" and o31["ret_date"] == "2026-12-31"
+
+
+def test_expand_options_scalar_target_and_legacy_return():
+    cfg = {"route": {**{k: v for k, v in ROUTE.items() if k != "return_dates"}, "return": "2026-12-31"},
+           "flights": [{"id": "a", "label": "A", "target_clp": 100}]}
+    (o,) = m.expand_options(cfg)
+    assert o["id"] == "a@12-31" and o["target_clp"] == 100
+
+
+RETS_30 = [
+    {"dep": "10:13", "arr": "11:34", "airline": "sky", "price": 524586},
+    {"dep": "20:48", "arr": "22:09", "airline": "sky", "price": 543871},
+]
+RETS_31 = [
+    {"dep": "10:06", "arr": "11:28", "airline": "latam", "price": 459720},
+    {"dep": "20:06", "arr": "21:28", "airline": "latam", "price": 459720},
+    {"dep": "8:08", "arr": "9:31", "airline": "latam", "price": 459720},
+    {"dep": "18:42", "arr": "20:04", "airline": "latam", "price": 637050},
+]
+
+
+def test_select_return_window_excludes_evening():
+    assert m.select_return(RETS_30, "sky")["dep"] == "10:13"
+
+
+def test_select_return_tie_prefers_closest_to_10am():
+    assert m.select_return(RETS_31, "latam")["dep"] == "10:06"
+
+
+def test_select_return_cheapest_in_window():
+    rets = [{"dep": "8:00", "arr": "9:20", "airline": "latam", "price": 500000},
+            {"dep": "11:00", "arr": "12:20", "airline": "latam", "price": 470000}]
+    assert m.select_return(rets, "latam")["dep"] == "11:00"
+
+
+def test_select_return_unpriced_and_none():
+    rets = [{"dep": "9:50", "arr": "11:11", "airline": "sky", "price": None}]
+    assert m.select_return(rets, "sky")["price"] is None
+    assert m.select_return(rets, "latam") is None
+    assert m.select_return([{"dep": "20:48", "arr": "22:09", "airline": "sky", "price": 1}], "sky") is None
+
+
+def test_select_return_exact_time_overrides_window():
+    assert m.select_return(RETS_30, "sky", exact="20:48")["price"] == 543871
+
+
+def test_real_runner_text_from_github_actions():
+    """Texto real capturado por el runner de GitHub (US, es-ES): 9 vuelos, Sky sin precio."""
+    text = (Path(__file__).parent / "fixtures" / "runner_outbound.txt").read_text(encoding="utf-8")
+    rows = m.parse_results(text)
+    assert len(rows) == 9
+    assert m.find_row(rows, "20:01", "latam")["price"] == 454900
+    assert m.find_row(rows, "16:59", "latam")["price"] == 499900
+    assert m.find_row(rows, "10:26", "sky")["price"] is None
+
+
+def test_error_page_detection():
+    assert m.is_error_page("No se han devuelto resultados.\nVaya, se ha producido un error.")
+    assert not m.is_error_page("9 resultados devueltos.")

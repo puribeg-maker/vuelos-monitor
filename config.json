@@ -4,37 +4,72 @@
     "origin": "SCL",
     "dest": "ZCO",
     "depart": "2026-12-25",
-    "return": "2026-12-31",
+    "return_dates": [
+      "2026-12-30",
+      "2026-12-31"
+    ],
     "passengers": 5
   },
   "flights": [
     {
       "id": "sky-1026",
-      "label": "Sky 10:26 → vuelta 9:50",
-      "out_time": "10:26", "out_airline": "sky",
-      "ret_time": "9:50", "ret_airline": "sky",
-      "target_clp": 380000
+      "label": "Sky 10:26",
+      "out_time": "10:26",
+      "out_airline": "sky",
+      "ret_airline": "sky",
+      "ret_window": [
+        "07:00",
+        "12:30"
+      ],
+      "target_clp": {
+        "2026-12-31": 380000,
+        "2026-12-30": 480000
+      }
     },
     {
       "id": "latam-1659",
-      "label": "LATAM 16:59 → vuelta 10:06",
-      "out_time": "16:59", "out_airline": "latam",
-      "ret_time": "10:06", "ret_airline": "latam",
-      "target_clp": 450000
+      "label": "LATAM 16:59",
+      "out_time": "16:59",
+      "out_airline": "latam",
+      "ret_airline": "latam",
+      "ret_window": [
+        "07:00",
+        "12:30"
+      ],
+      "target_clp": {
+        "2026-12-31": 450000,
+        "2026-12-30": 650000
+      }
     },
     {
       "id": "latam-2001",
-      "label": "LATAM 20:01 → vuelta 10:06",
-      "out_time": "20:01", "out_airline": "latam",
-      "ret_time": "10:06", "ret_airline": "latam",
-      "target_clp": 450000
+      "label": "LATAM 20:01",
+      "out_time": "20:01",
+      "out_airline": "latam",
+      "ret_airline": "latam",
+      "ret_window": [
+        "07:00",
+        "12:30"
+      ],
+      "target_clp": {
+        "2026-12-31": 450000,
+        "2026-12-30": 650000
+      }
     },
     {
       "id": "latam-1750",
-      "label": "LATAM 17:50 → vuelta 10:06",
-      "out_time": "17:50", "out_airline": "latam",
-      "ret_time": "10:06", "ret_airline": "latam",
-      "target_clp": 500000
+      "label": "LATAM 17:50",
+      "out_time": "17:50",
+      "out_airline": "latam",
+      "ret_airline": "latam",
+      "ret_window": [
+        "07:00",
+        "12:30"
+      ],
+      "target_clp": {
+        "2026-12-31": 500000,
+        "2026-12-30": 800000
+      }
     }
   ],
   "alerts": {
