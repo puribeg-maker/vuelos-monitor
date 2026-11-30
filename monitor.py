@@ -447,6 +447,37 @@ def scrape_latam(page, cfg: dict, f: dict, debug: bool) -> dict:
             "source": "latam.com (Basic)"}
 
 
+GOOGLE_LIST: dict = {}  # fecha de vuelta -> filas de la lista de ida (o la excepción), 1 carga por fecha
+
+
+def _google_list_rows(page, cfg: dict, f: dict, debug: bool) -> list[dict]:
+    """Una sola búsqueda de Google por fecha de vuelta: la lista de ida trae el precio
+    ida y vuelta (la vuelta más barata) de TODOS los vuelos. Así se hacen 2 consultas por
+    corrida en vez de 8+, para no gatillar el bloqueo de Google."""
+    d = f["ret_date"]
+    if d not in GOOGLE_LIST:
+        try:
+            _load_search(page, cfg, f)
+            if debug:
+                _dump(page, f"google-lista-{d[5:]}")
+            GOOGLE_LIST[d] = parse_results(page.inner_text("body"))
+        except Exception as exc:  # noqa: BLE001
+            GOOGLE_LIST[d] = exc
+    got = GOOGLE_LIST[d]
+    if isinstance(got, Exception):
+        raise got
+    return got
+
+
+def _scrape_google_list(page, cfg: dict, f: dict, debug: bool) -> dict:
+    rows = _google_list_rows(page, cfg, f, debug)
+    out = find_row(rows, f["out_time"], f["out_airline"])
+    if not out:
+        return {"found": False, "price": None, "source": "ida no aparece"}
+    return {"found": True, "price": out["price"], "ret_time": None,
+            "source": "lista de ida (Google, vuelta más barata)"}
+
+
 def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
     """Devuelve {'found': bool, 'price': int|None, 'ret_time': str|None, 'source': str}."""
     if f.get("out_airline") == "sky" and cfg.get("sky_direct", True):
@@ -467,8 +498,10 @@ def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
         except Exception as exc:  # noqa: BLE001
             print(f"    latam.com falló ({str(exc)[:100]}); pruebo con Google")
             _dump(page, f"{f['id']}-latam-error")
-    if GOOGLE_BLOCKED["v"]:
-        return {"found": True, "price": None, "source": "google bloqueado (captcha)", "error": True}
+    if GOOGLE_BLOCKED["v"] and f["ret_date"] not in GOOGLE_LIST:
+        return {"found": True, "price": None, "source": "google bloqueado", "error": True}
+    if cfg.get("google_list_mode", True):
+        return _scrape_google_list(page, cfg, f, debug)
     _load_search(page, cfg, f)
     if debug:
         _dump(page, f"{f['id']}-1-ida")
@@ -509,6 +542,7 @@ def scrape(cfg: dict, opts: list[dict], debug: bool) -> dict[str, dict]:
     from playwright.sync_api import sync_playwright  # import perezoso: los tests no lo necesitan
 
     results: dict[str, dict] = {}
+    GOOGLE_LIST.clear()
     with sync_playwright() as pw:
         exe = os.environ.get("CHROME_PATH")
         browser = pw.chromium.launch(

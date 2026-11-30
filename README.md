@@ -58,3 +58,8 @@ Pon `"paused": true` en `config.json` (o deshabilita el workflow) para que deje 
 1. **skyairline.com** (Sky) y **latamairlines.com** (LATAM): tarifa Basic, total = 5 x (ida + vuelta), sin equipaje de cabina. Son las fuentes principales.
 2. **Google Flights** solo como respaldo. Si Google pide captcha ("tráfico inusual"), el monitor deja de usarlo en esa corrida y no intenta saltarlo.
 3. Si cambian las URLs: `SKY_BASE` y `LATAM_BASE` (variables de entorno) o `"sky_direct": false` / `"latam_direct": false` en config.json.
+
+## Modo lista de Google (nube)
+
+Por defecto (`google_list_mode: true`) se hace **una** búsqueda de Google por fecha de vuelta y se leen los precios ida+vuelta de todos los vuelos de la lista. Son 2 consultas por corrida en vez de 8+, para no gatillar el bloqueo de Google.
+`latam_direct` viene en `false` porque latamairlines.com bloquea las IPs de GitHub; actívalo solo si corres el script desde un computador propio.

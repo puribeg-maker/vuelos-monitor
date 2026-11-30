@@ -111,6 +111,7 @@ document.getElementById('keep').onclick = function () {{
 
 
 class Handler(BaseHTTPRequestHandler):
+    hits = 0
     errors_left = 1  # la primera carga devuelve la página de error de Google
 
     def log_message(self, *a):  # silencio
@@ -120,6 +121,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
         if u.path == "/flights":
+            Handler.hits += 1
             q = qs["q"][0]
             date = "2026-12-30" if "through 2026-12-30" in q else "2026-12-31"
             if Handler.errors_left > 0:
@@ -153,7 +155,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def _run(monkeypatch, only=None, sky_up=True, latam_up=True):
+def _run(monkeypatch, only=None, sky_up=True, latam_up=True, cfg_over=None):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_port
@@ -166,6 +168,9 @@ def _run(monkeypatch, only=None, sky_up=True, latam_up=True):
     monkeypatch.setattr(m.time, "sleep", lambda s: None)
     cfg = json.loads((Path(__file__).resolve().parents[1] / "config.json").read_text(encoding="utf-8"))
     Handler.errors_left = 1
+    Handler.hits = 0
+    m.GOOGLE_LIST.clear()
+    cfg.update(cfg_over or {})
     opts = m.expand_options(cfg)
     if only:
         opts = [o for o in opts if o["id"].startswith(only)]
@@ -186,7 +191,7 @@ def test_sky_direct(monkeypatch):
 
 def test_latam_direct(monkeypatch):
     """LATAM se lee en latamairlines.com: 5 x (ida Basic + vuelta más barata en la ventana)."""
-    res = _run(monkeypatch, only="latam")
+    res = _run(monkeypatch, only="latam", cfg_over={"latam_direct": True})
     assert res["latam-1659@12-31"]["price"] == 5 * (65954 + 25991)      # 459.725, vuelta 10:06
     assert res["latam-1659@12-31"]["ret_time"] == "10:06"
     assert res["latam-2001@12-31"]["price"] == 5 * (66127 + 25991)
@@ -195,9 +200,20 @@ def test_latam_direct(monkeypatch):
     assert all(v["source"].startswith("latam.com") for v in res.values()), res
 
 
+def test_google_list_mode(monkeypatch):
+    """Sin sitios directos, Google se consulta UNA vez por fecha de vuelta (no una por opción)."""
+    res = _run(monkeypatch, sky_up=False, latam_up=False, cfg_over={"latam_direct": True})
+    assert Handler.hits <= 3, Handler.hits           # 2 fechas (+1 reintento por la página de error inicial)
+    p = {k: v["price"] for k, v in res.items()}
+    assert p["latam-1659@12-31"] == 499900 and p["latam-2001@12-31"] == 454900
+    assert p["latam-1659@12-30"] == 755690 and p["latam-1750@12-30"] == 939900
+    assert p["sky-1026@12-30"] == 524586 and p["sky-1026@12-31"] is None   # Sky sin precio en Google
+    assert all(not v.get("error") for v in res.values()), res
+
+
 def test_scrape_against_mock(monkeypatch):
     """Con skyairline.com caído, Sky y LATAM se leen por Google (respaldo)."""
-    res = _run(monkeypatch, sky_up=False, latam_up=False)
+    res = _run(monkeypatch, sky_up=False, latam_up=False, cfg_over={"google_list_mode": False})
     p = {k: (v["price"], v.get("ret_time")) for k, v in res.items()}
     assert p["sky-1026@12-30"] == (524586, "10:13")      # ventana: ignora la vuelta de las 20:48
     assert p["sky-1026@12-31"] == (365161, "9:50")       # precio no disponible -> página de reserva

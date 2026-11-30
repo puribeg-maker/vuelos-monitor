@@ -80,5 +80,7 @@
     "buy_by_date": "2026-12-10",
     "renotify_hours": 6,
     "fail_alert_after": 4
-  }
+  },
+  "latam_direct": false,
+  "google_list_mode": true
 }
