@@ -79,6 +79,37 @@ document.getElementById('acc').onclick = function () {{
 </script></body></html>"""
 
 
+LATAM_OUT = [("16:59", "18:22", "65.954"), ("20:01", "21:24", "66.127"), ("17:50", "19:13", "99.990")]
+LATAM_RET = {"2026-12-30": [("10:06", "11:28", "30.000"), ("08:08", "09:31", "31.000"), ("18:42", "20:04", "40.000")],
+             "2026-12-31": [("08:08", "09:31", "26.562"), ("10:06", "11:28", "25.991"), ("20:06", "21:28", "26.705")]}
+
+
+def _lcard(dep, arr, price, dest="ZCO", orig="SCL", attrs=""):
+    return (f'<button {attrs} style="display:block;width:100%;text-align:left"><div>{dep}</div><div>{orig}</div>'
+            f'<div>Duración</div><div>1 h 23 min</div><div>{arr}</div><div>{dest}</div>'
+            f'<div>Por persona desde</div><div>CLP {price}</div><div>Incluye tasas e impuestos</div></button>')
+
+
+def latam_page(date):
+    outs = "".join(_lcard(d, a, p, attrs=f'aria-label="Vuelo recomendado. Hora de salida {d}, desde Santiago" onclick="fares()"')
+                   for d, a, p in LATAM_OUT)
+    rets = "".join(_lcard(d, a, p, "SCL", "ZCO") for d, a, p in LATAM_RET[date])
+    return f"""<html><body>
+<div id="ida"><h1>Elige un vuelo de ida</h1>{outs}</div>
+<div id="fares" hidden>4 Tarifas disponibles
+<button aria-label="Elegir la tarifa BASIC" id="basic">Elegir</button>
+<button aria-label="Continuar y pasar al siguiente vuelo" id="cont">Continuar</button></div>
+<div id="modal" hidden><button aria-label="Elegir la tarifa BASIC y pasa al siguiente vuelo Mantener Basic" id="keep">Mantener Basic</button></div>
+<div id="vuelta" hidden><h1>Elige un vuelo de vuelta</h1>{rets}</div>
+<script>
+function fares() {{ document.getElementById('fares').hidden = false; }}
+document.getElementById('cont').onclick = function () {{ document.getElementById('modal').hidden = false; }};
+document.getElementById('keep').onclick = function () {{
+  ['ida','fares','modal'].forEach(function (i) {{ document.getElementById(i).hidden = true; }});
+  document.getElementById('vuelta').hidden = false; }};
+</script></body></html>"""
+
+
 class Handler(BaseHTTPRequestHandler):
     errors_left = 1  # la primera carga devuelve la página de error de Google
 
@@ -99,6 +130,8 @@ class Handler(BaseHTTPRequestHandler):
                 rows = "".join(row(*r, f"/ret?d={date}&a={r[2]}") for r in OUT[date])
                 body = page(f"<h1>Resultados de búsqueda</h1><p>9 resultados devueltos.</p><ul>{rows}</ul>"
                             f'<div style="display:none"><ul>{rows}</ul></div>')  # copia oculta
+        elif u.path == "/latam":
+            body = latam_page("2026-12-30" if "2026-12-30T" in qs["inbound"][0] else "2026-12-31")
         elif u.path == "/sky":
             body = sky_page(qs["arrivalDate"][0])
         elif u.path == "/ret":
@@ -120,18 +153,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def _run(monkeypatch, only_sky=False, sky_up=True):
+def _run(monkeypatch, only=None, sky_up=True, latam_up=True):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     port = srv.server_port
     monkeypatch.setenv("GF_BASE", f"http://127.0.0.1:{port}/flights")
     monkeypatch.setenv("SKY_BASE", f"http://127.0.0.1:{port}/{'sky' if sky_up else 'caido'}")
+    monkeypatch.setenv("LATAM_BASE", f"http://127.0.0.1:{port}/{'latam' if latam_up else 'caido'}")
+    m.GOOGLE_BLOCKED["v"] = False
     monkeypatch.setattr(m.time, "sleep", lambda s: None)
     cfg = json.loads((Path(__file__).resolve().parents[1] / "config.json").read_text(encoding="utf-8"))
     Handler.errors_left = 1
     opts = m.expand_options(cfg)
-    if only_sky:
-        opts = [o for o in opts if o["id"].startswith("sky")]
+    if only:
+        opts = [o for o in opts if o["id"].startswith(only)]
     res = m.scrape(cfg, opts, debug=False)
     srv.shutdown()
     return res
@@ -139,7 +174,7 @@ def _run(monkeypatch, only_sky=False, sky_up=True):
 
 def test_sky_direct(monkeypatch):
     """Sky se lee en skyairline.com: 5 x (ida + vuelta Basic)."""
-    res = _run(monkeypatch, only_sky=True)
+    res = _run(monkeypatch, only="sky")
     assert res["sky-1026@12-30"]["price"] == 5 * (71990 + 40990)   # 564.900; ignora la vuelta de las 20:48
     assert res["sky-1026@12-30"]["ret_time"] == "10:13"
     assert res["sky-1026@12-31"]["price"] == 5 * (71990 + 45990)   # 589.900
@@ -147,9 +182,20 @@ def test_sky_direct(monkeypatch):
     assert all(v["source"].startswith("sky.com") for v in res.values()), res
 
 
+def test_latam_direct(monkeypatch):
+    """LATAM se lee en latamairlines.com: 5 x (ida Basic + vuelta más barata en la ventana)."""
+    res = _run(monkeypatch, only="latam")
+    assert res["latam-1659@12-31"]["price"] == 5 * (65954 + 25991)      # 459.725, vuelta 10:06
+    assert res["latam-1659@12-31"]["ret_time"] == "10:06"
+    assert res["latam-2001@12-31"]["price"] == 5 * (66127 + 25991)
+    assert res["latam-1750@12-31"]["price"] == 5 * (99990 + 25991)
+    assert res["latam-1659@12-30"]["price"] == 5 * (65954 + 30000)      # ignora la de las 18:42
+    assert all(v["source"].startswith("latam.com") for v in res.values()), res
+
+
 def test_scrape_against_mock(monkeypatch):
     """Con skyairline.com caído, Sky y LATAM se leen por Google (respaldo)."""
-    res = _run(monkeypatch, sky_up=False)
+    res = _run(monkeypatch, sky_up=False, latam_up=False)
     p = {k: (v["price"], v.get("ret_time")) for k, v in res.items()}
     assert p["sky-1026@12-30"] == (524586, "10:13")      # ventana: ignora la vuelta de las 20:48
     assert p["sky-1026@12-31"] == (365161, "9:50")       # precio no disponible -> página de reserva

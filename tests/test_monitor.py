@@ -321,3 +321,19 @@ def test_sky_url():
 def test_captcha_detection():
     txt = "Nuestros sistemas han detectado tráfico inusual procedente de tu red. No soy un robot"
     assert m.is_captcha(txt) and not m.is_captcha("9 resultados devueltos. 454.900 CLP")
+
+
+def test_parse_latam_cards():
+    txt = ("Elige un vuelo de ida 16:59 SCL Duración 1 h 23 min 18:22 ZCO Por persona desde CLP 65.954 "
+           "Incluye tasas e impuestos Directo 10:41 SCL Duración 1 h 24 min 12:05 ZCO Por persona desde "
+           "CLP 73.990 Últimos asientos 09:44 SCL Duración 1 h 24 min 11:08 ZCO Agotado")
+    rows = m.parse_latam(txt)
+    assert [(r["dep"], r["price"]) for r in rows] == [("16:59", 65954), ("10:41", 73990), ("9:44", None)]
+    ret = "Elige un vuelo de vuelta 10:06 ZCO Duración 1 h 22 min 11:28 SCL Por persona desde CLP 25.991"
+    assert m.parse_latam(ret) == [{"dep": "10:06", "airline": "latam", "price": 25991}]
+
+
+def test_latam_url():
+    route = {"origin": "SCL", "dest": "ZCO", "depart": "2026-12-25", "passengers": 5, "adults": 2, "children": 3}
+    u = m.latam_url(route, "2026-12-31")
+    assert "outbound=2026-12-25T12" in u and "inbound=2026-12-31T12" in u and "adt=2&chd=3" in u

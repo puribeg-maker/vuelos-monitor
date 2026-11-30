@@ -53,3 +53,8 @@ Pon `"paused": true` en `config.json` (o deshabilita el workflow) para que deje 
 - **El precio de Sky** se lee directo en skyairline.com (tarifa Basic: 5 x (ida + vuelta), sin equipaje de cabina), porque Google no se lo muestra al runner. Si Sky falla, cae a Google. La URL usa `initial-sale.skyairline.com` (la de su venta Black); si deja de funcionar, cambia `SKY_BASE`. Sky cobra distinto por tarifa: Light/Standard/Max Flex suben el precio.
 - **Cron de GitHub**: las corridas programadas pueden atrasarse unos minutos en horas de alta carga. Los 45 minutos son exactos en el calendario, no en el reloj de pared.
 - **Minutos de Actions**: ~32 corridas/día × ~5 min (8 opciones). En un repo privado el plan gratuito da 2.000 min/mes por cuenta (compartidos con tus otros jobs). En uno público es gratis e ilimitado; aquí no hay nada sensible (los secretos van en *Secrets*).
+
+## Fuentes de precio
+1. **skyairline.com** (Sky) y **latamairlines.com** (LATAM): tarifa Basic, total = 5 x (ida + vuelta), sin equipaje de cabina. Son las fuentes principales.
+2. **Google Flights** solo como respaldo. Si Google pide captcha ("tráfico inusual"), el monitor deja de usarlo en esa corrida y no intenta saltarlo.
+3. Si cambian las URLs: `SKY_BASE` y `LATAM_BASE` (variables de entorno) o `"sky_direct": false` / `"latam_direct": false` en config.json.

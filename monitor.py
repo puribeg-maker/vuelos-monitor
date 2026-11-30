@@ -350,6 +350,84 @@ def scrape_sky(page, cfg: dict, f: dict, debug: bool) -> dict:
             "source": "sky.com (Basic)"}
 
 
+# --------------------------------------------------------------------------
+# LATAM directo (latamairlines.com): evita depender de Google (que pide captcha)
+# --------------------------------------------------------------------------
+LATAM_CARD = re.compile(r"(\d{1,2}:\d{2})\s+(?:SCL|ZCO)\s+Duraci[oó]n", re.I)
+LATAM_PRICE = re.compile(r"CLP\s*(\d{1,3}(?:\.\d{3})+)")
+
+
+def latam_url(route: dict, ret_date: str) -> str:
+    adults = route.get("adults", 2)
+    kids = route.get("children", max(route["passengers"] - adults, 0))
+    base = os.environ.get("LATAM_BASE", "https://www.latamairlines.com/cl/es/ofertas-vuelos")
+    return (f"{base}?origin={route['origin']}&destination={route['dest']}"
+            f"&outbound={route['depart']}T12%3A00%3A00.000Z&inbound={ret_date}T12%3A00%3A00.000Z"
+            f"&adt={adults}&chd={kids}&inf=0&trip=RT&cabin=Economy&redemption=false&sort=RECOMMENDED")
+
+
+def parse_latam(text: str) -> list[dict]:
+    """Tarjetas de vuelo de latamairlines.com -> [{dep, airline, price}] (precio POR PASAJERO, tarifa Basic)."""
+    flat = re.sub(r"\s+", " ", text)
+    ms = list(LATAM_CARD.finditer(flat))
+    rows = []
+    for i, m in enumerate(ms):
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(flat)
+        pm = LATAM_PRICE.search(flat[m.end():end])
+        price = to_int(pm.group(1)) if pm else None
+        rows.append({"dep": norm_time(m.group(1)), "airline": "latam", "price": price})
+    return rows
+
+
+def _click_first(page, name_rx: str, timeout_ms: int = 1200) -> bool:
+    try:
+        page.get_by_role("button", name=re.compile(name_rx, re.I)).first.click(timeout=timeout_ms)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def scrape_latam(page, cfg: dict, f: dict, debug: bool) -> dict:
+    """Precio total leyendo latamairlines.com (tarifa Basic): pax x (ida + vuelta)."""
+    route = cfg["route"]
+    pax = route["passengers"]
+    page.goto(latam_url(route, f["ret_date"]), wait_until="domcontentloaded", timeout=60_000)
+    _wait_text(page, r"Elige un vuelo de ida[\s\S]*CLP\s*\d", timeout_s=45)
+    page.wait_for_timeout(2500)
+    text = page.inner_text("body")
+    if debug:
+        _dump(page, f"{f['id']}-latam-1-ida")
+    outs = parse_latam(text)
+    h, mi = norm_time(f["out_time"]).split(":")
+    hhmm = f"{int(h):02d}:{mi}"
+    out = next((r for r in outs if r["dep"] == norm_time(f["out_time"])), None)
+    if not out:
+        return {"found": False, "price": None, "source": "latam.com: ida no aparece"}
+    if not out["price"]:
+        return {"found": False, "price": None, "source": "latam.com: ida sin precio"}
+
+    page.get_by_role("button", name=re.compile(rf"Hora de salida {hhmm},")).first.click(timeout=15_000)
+    # elegir Basic -> Continuar -> 'Mantener Basic' (cada paso puede o no aparecer)
+    for _ in range(5):
+        if re.search(r"Elige un vuelo de vuelta", page.inner_text("body")):
+            break
+        if not (_click_first(page, r"Mantener B") or _click_first(page, r"^Continuar y pasar")
+                or _click_first(page, r"Elegir la tarifa BASIC")):
+            page.wait_for_timeout(1500)
+        page.wait_for_timeout(1500)
+    text = _wait_text(page, r"Elige un vuelo de vuelta", timeout_s=30)
+    page.wait_for_timeout(2500)
+    text = page.inner_text("body")
+    if debug:
+        _dump(page, f"{f['id']}-latam-2-vuelta")
+    rets = parse_latam(text)
+    ret = select_return(rets, "latam", tuple(f.get("ret_window", ("07:00", "12:30"))), f.get("ret_time"))
+    if not ret or not ret["price"]:
+        return {"found": False, "price": None, "source": "latam.com: vuelta no aparece"}
+    return {"found": True, "price": pax * (out["price"] + ret["price"]), "ret_time": ret["dep"],
+            "source": "latam.com (Basic)"}
+
+
 def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
     """Devuelve {'found': bool, 'price': int|None, 'ret_time': str|None, 'source': str}."""
     if f.get("out_airline") == "sky" and cfg.get("sky_direct", True):
@@ -361,6 +439,15 @@ def scrape_flight(page, cfg: dict, f: dict, debug: bool) -> dict:
         except Exception as exc:  # noqa: BLE001
             print(f"    sky.com falló ({str(exc)[:100]}); pruebo con Google")
             _dump(page, f"{f['id']}-sky-error")
+    if f.get("out_airline") == "latam" and cfg.get("latam_direct", True):
+        try:
+            res = scrape_latam(page, cfg, f, debug)
+            if res.get("price"):
+                return res
+            print(f"    latam.com sin precio ({res['source']}); pruebo con Google")
+        except Exception as exc:  # noqa: BLE001
+            print(f"    latam.com falló ({str(exc)[:100]}); pruebo con Google")
+            _dump(page, f"{f['id']}-latam-error")
     if GOOGLE_BLOCKED["v"]:
         return {"found": True, "price": None, "source": "google bloqueado (captcha)", "error": True}
     _load_search(page, cfg, f)
