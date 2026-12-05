@@ -287,3 +287,11 @@ timestamp,id,price_clp,source
 2026-12-05T11:17-03:00,latam-1659@12-31,739900,"lista de ida (Google, vuelta más barata)"
 2026-12-05T11:17-03:00,latam-2001@12-31,674900,"lista de ida (Google, vuelta más barata)"
 2026-12-05T11:17-03:00,latam-1750@12-31,804900,"lista de ida (Google, vuelta más barata)"
+2026-12-05T12:14-03:00,sky-1026@12-30,719900,sky.com (Basic)
+2026-12-05T12:14-03:00,latam-1659@12-30,,error: Google entregó una lista parcial (1 vuelo sin precio)
+2026-12-05T12:14-03:00,latam-2001@12-30,,error: Google entregó una lista parcial (1 vuelo sin precio)
+2026-12-05T12:14-03:00,latam-1750@12-30,,error: Google entregó una lista parcial (1 vuelo sin precio)
+2026-12-05T12:14-03:00,sky-1026@12-31,719900,sky.com (Basic)
+2026-12-05T12:14-03:00,latam-1659@12-31,739900,"lista de ida (Google, vuelta más barata)"
+2026-12-05T12:14-03:00,latam-2001@12-31,809900,"lista de ida (Google, vuelta más barata)"
+2026-12-05T12:14-03:00,latam-1750@12-31,834900,"lista de ida (Google, vuelta más barata)"
