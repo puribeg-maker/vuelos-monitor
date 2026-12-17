@@ -943,3 +943,11 @@ timestamp,id,price_clp,source
 2026-12-17T13:51-03:00,latam-1659@12-31,,error: la lista de vuelos no cargó con precios en 40s
 2026-12-17T13:51-03:00,latam-2001@12-31,,error: la lista de vuelos no cargó con precios en 40s
 2026-12-17T13:51-03:00,latam-1750@12-31,,error: la lista de vuelos no cargó con precios en 40s
+2026-12-17T14:12-03:00,sky-1026@12-30,529900,sky.com (Basic)
+2026-12-17T14:12-03:00,latam-1659@12-30,,error: Google pidió captcha (tráfico inusual)
+2026-12-17T14:12-03:00,latam-2001@12-30,,error: Google pidió captcha (tráfico inusual)
+2026-12-17T14:12-03:00,latam-1750@12-30,,error: Google pidió captcha (tráfico inusual)
+2026-12-17T14:12-03:00,sky-1026@12-31,529900,sky.com (Basic)
+2026-12-17T14:12-03:00,latam-1659@12-31,,google bloqueado
+2026-12-17T14:12-03:00,latam-2001@12-31,,google bloqueado
+2026-12-17T14:12-03:00,latam-1750@12-31,,google bloqueado
