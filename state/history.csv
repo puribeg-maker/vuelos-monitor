@@ -1743,3 +1743,11 @@ timestamp,id,price_clp,source
 2026-12-24T21:10-03:00,latam-1659@12-31,,google bloqueado
 2026-12-24T21:10-03:00,latam-2001@12-31,,google bloqueado
 2026-12-24T21:10-03:00,latam-1750@12-31,,google bloqueado
+2026-12-24T22:03-03:00,sky-1026@12-30,614900,sky.com (Basic)
+2026-12-24T22:03-03:00,latam-1659@12-30,,error: la lista de vuelos no cargó con precios en 40s
+2026-12-24T22:03-03:00,latam-2001@12-30,,error: la lista de vuelos no cargó con precios en 40s
+2026-12-24T22:03-03:00,latam-1750@12-30,,error: la lista de vuelos no cargó con precios en 40s
+2026-12-24T22:03-03:00,sky-1026@12-31,564900,sky.com (Basic)
+2026-12-24T22:03-03:00,latam-1659@12-31,,error: la lista de vuelos no cargó con precios en 40s
+2026-12-24T22:03-03:00,latam-2001@12-31,,error: la lista de vuelos no cargó con precios en 40s
+2026-12-24T22:03-03:00,latam-1750@12-31,,error: la lista de vuelos no cargó con precios en 40s
