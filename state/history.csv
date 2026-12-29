@@ -1783,3 +1783,11 @@ timestamp,id,price_clp,source
 2026-12-26T17:49-03:00,latam-1659@12-31,,ida no aparece
 2026-12-26T17:49-03:00,latam-2001@12-31,769900,"lista de ida (Google, vuelta más barata)"
 2026-12-26T17:49-03:00,latam-1750@12-31,,ida no aparece
+2026-12-29T14:34-03:00,sky-1026@12-30,,error: Google mostró su página de error
+2026-12-29T14:34-03:00,latam-1659@12-30,,error: Google mostró su página de error
+2026-12-29T14:34-03:00,latam-2001@12-30,,error: Google mostró su página de error
+2026-12-29T14:34-03:00,latam-1750@12-30,,error: Google mostró su página de error
+2026-12-29T14:34-03:00,sky-1026@12-31,,ida no aparece
+2026-12-29T14:34-03:00,latam-1659@12-31,,ida no aparece
+2026-12-29T14:34-03:00,latam-2001@12-31,1404900,"lista de ida (Google, vuelta más barata)"
+2026-12-29T14:34-03:00,latam-1750@12-31,,ida no aparece
